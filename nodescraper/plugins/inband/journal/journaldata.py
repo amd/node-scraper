@@ -126,21 +126,62 @@ class JournalJsonEntry(DataModel):
         return to_text(v)
 
 
+def _journal_filename(label: str) -> str:
+    """Build the log file name for one boot offset.
+
+    Args:
+        label: Boot offset such as 0 or -1.
+
+    Returns:
+        journal_plus_<digits>.log for positive offsets, journal_<digits>.log for
+        nonpositive offsets, or journal.log for a non-offset label.
+    """
+    digits = label.lstrip("-")
+    if digits.isdigit():
+        if not label.startswith("-") and int(digits) > 0:
+            return f"journal_plus_{digits}.log"
+        return f"journal_{digits}.log"
+    return "journal.log"
+
+
+def _write_journal_file(log_path: str, filename: str, contents: str) -> None:
+    """Write one journal text file.
+
+    Args:
+        log_path: Directory for the log file.
+        filename: File name inside that directory.
+        contents: Journal text.
+
+    Returns:
+        None
+    """
+    with open(os.path.join(log_path, filename), "w", encoding="utf-8") as log_filename:
+        log_filename.write(contents)
+
+
 class JournalData(DataModel):
     """Data model for journal logs"""
 
     journal_log: str
+    journal_logs: dict[str, str] = Field(default_factory=dict)
     journal_content_json: list[JournalJsonEntry] = Field(default_factory=list)
 
     def log_model(self, log_path: str):
-        """Log data model to a file
+        """Write each collected boot to its own file, plus the full model when several boots were collected.
 
         Args:
-            log_path (str): log path
+            log_path: Directory for the log files.
+
+        Returns:
+            None
         """
-        log_name = os.path.join(log_path, "journal.log")
-        with open(log_name, "w", encoding="utf-8") as log_filename:
-            log_filename.write(self.journal_log)
+        if len(self.journal_logs) > 1:
+            super().log_model(log_path)
+            for label, contents in self.journal_logs.items():
+                _write_journal_file(log_path, _journal_filename(label), contents)
+            return
+        contents = next(iter(self.journal_logs.values()), self.journal_log)
+        _write_journal_file(log_path, "journal.log", contents)
 
     @classmethod
     def import_model(cls, model_input: Union[str, dict]) -> "JournalData":

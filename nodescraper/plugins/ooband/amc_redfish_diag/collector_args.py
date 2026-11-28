@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from nodescraper.models import CollectorArgs
 
-DEFAULT_TASK_TIMEOUT_S = 1800
+DEFAULT_TASK_TIMEOUT_S = 2700
 
 
 class AmcDiagCollectionSpec(BaseModel):
@@ -64,7 +64,7 @@ def _default_collections() -> list[AmcDiagCollectionSpec]:
 
 
 class AmcRedfishDiagCollectorArgs(CollectorArgs):
-    """Collector args for AMC Redfish diagnostic dumps via SSH-proxy curl."""
+    """Collector args for AMC Redfish diagnostic dumps via the SSH-proxy connection."""
 
     manager_ids: list[str] = Field(
         default_factory=lambda: ["AMC"],

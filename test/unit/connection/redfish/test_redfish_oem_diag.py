@@ -26,6 +26,7 @@
 import logging
 from unittest.mock import MagicMock, patch
 
+import pytest
 from requests.status_codes import codes
 
 from nodescraper.connection.redfish import RedfishConnectionError
@@ -36,10 +37,14 @@ from nodescraper.connection.redfish.redfish_oem_diag import (
     _entries_collection_path,
     _get_task_monitor_uri,
     _pick_member_href,
+    _recover_entry_from_entries,
     _strip_port_from_url,
     _task_resource_path,
     collect_oem_diagnostic_data,
     get_oem_diagnostic_allowable_values,
+)
+from nodescraper.connection.redfish.ssh_proxy_connection import (
+    SshProxyRedfishConnection,
 )
 
 
@@ -188,6 +193,13 @@ class TestDownloadLogAndSave:
         assert (tmp_path / "AllLogs.tar.xz").read_bytes() == b"log bytes"
         metadata = (tmp_path / "AllLogs_log_entry.json").read_text(encoding="utf-8")
         assert "Id" in metadata and "1" in metadata
+
+    def test_raises_when_binary_download_fails(self):
+        conn = SshProxyRedfishConnection(MagicMock(), "https://host")
+        entry = {"AdditionalDataURI": "/redfish/v1/LogServices/1/Entries/1/attachment"}
+        with patch.object(conn, "download_binary", return_value=None):
+            with pytest.raises(RedfishConnectionError, match="Failed to download diagnostic data"):
+                _download_log_and_save(conn, entry, "AllLogs", None, logging.getLogger("test"))
 
 
 def test_collect_manager_diagnostic_payload():
@@ -534,3 +546,68 @@ def test_collect_log_entry_collection_miss_keeps_entry_status(mock_sleep):
     assert "status 200" not in err
     assert "status 404" in err
     assert "Id 31 not in redfish/v1/Managers/AMC/LogServices/Dump/Entries" in err
+
+
+def test_recovery_selects_last_matching_entry_in_reverse_order():
+    members = _ok_json(
+        {
+            "Members": [
+                {"@odata.id": "/redfish/v1/LogServices/Diag/Entries/1"},
+                {"@odata.id": "/redfish/v1/LogServices/Diag/Entries/2"},
+                {"@odata.id": "/redfish/v1/LogServices/Diag/Entries/3"},
+            ]
+        }
+    )
+    entries = [
+        _ok_json(
+            {
+                "Id": "3",
+                "DiagnosticDataType": "OEM",
+                "OEMDiagnosticDataType": "Dmesg",
+                "AdditionalDataURI": "/attachment/3",
+            }
+        ),
+        _ok_json(
+            {
+                "Id": "2",
+                "DiagnosticDataType": "OEM",
+                "OEMDiagnosticDataType": "AllLogs",
+                "AdditionalDataURI": "/attachment/2",
+            }
+        ),
+    ]
+    conn = MagicMock(base_url="https://host")
+    conn.get_response.side_effect = [members, *entries]
+
+    result = _recover_entry_from_entries(
+        conn,
+        "redfish/v1/LogServices/Diag",
+        "AllLogs",
+        "OEM",
+        logging.getLogger("test"),
+    )
+
+    assert result["Id"] == "2"
+
+
+def test_recovery_requires_requested_diagnostic_data_type():
+    members = _ok_json({"Members": [{"@odata.id": "/redfish/v1/LogServices/Dump/Entries/1"}]})
+    entry = _ok_json(
+        {
+            "Id": "1",
+            "DiagnosticDataType": "OEM",
+            "AdditionalDataURI": "/attachment/1",
+        }
+    )
+    conn = MagicMock(base_url="https://host")
+    conn.get_response.side_effect = [members, entry]
+
+    result = _recover_entry_from_entries(
+        conn,
+        "redfish/v1/LogServices/Dump",
+        None,
+        "Manager",
+        logging.getLogger("test"),
+    )
+
+    assert result is None

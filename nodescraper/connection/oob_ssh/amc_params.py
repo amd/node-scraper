@@ -27,12 +27,19 @@ from __future__ import annotations
 
 from typing import Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic.networks import IPvAnyAddress
 
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
 
-from .bmc_relay import DEFAULT_EXEC_RELAY_CMD, ChannelMode
+from .bmc_relay import DEFAULT_EXEC_RELAY_CMD, ChannelMode, validate_exec_relay_cmd
 
 # Internal address of the AMC as seen from the BMC (USB-ethernet link).
 DEFAULT_AMC_HOST = "192.168.31.1"
@@ -108,16 +115,18 @@ class AmcInBandConnectionParams(BaseModel):
             )
         return self
 
-    @model_validator(mode="after")
-    def _validate_relay_cmd(self) -> "AmcInBandConnectionParams":
+    @field_validator("exec_relay_cmd")
+    @classmethod
+    def _validate_relay_cmd(cls, value: str) -> str:
         """Require {host} and {port} placeholders in the relay command.
 
+        Args:
+            value: Relay command template.
+
         Returns:
-            AmcInBandConnectionParams: This params object.
+            str: The template unchanged.
         """
-        if "{host}" not in self.exec_relay_cmd or "{port}" not in self.exec_relay_cmd:
-            raise ValueError("exec_relay_cmd must contain both {host} and {port} placeholders.")
-        return self
+        return validate_exec_relay_cmd(value)
 
     def to_amc_ssh_params(self) -> SSHConnectionParams:
         """Build the SSHConnectionParams used for the second (AMC) hop.

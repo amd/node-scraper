@@ -66,7 +66,7 @@ def test_run_get_paged_no_next_link_returns_first_unchanged(rf_conn: RedfishConn
 def test_run_get_paged_merges_members_and_strips_next_link(rf_conn: RedfishConnection) -> None:
     page1 = {
         RF_MEMBERS: [{"@odata.id": "/1"}],
-        RF_MEMBERS_NEXT_LINK: "/redfish/v1/Systems?$skip=1",
+        RF_MEMBERS_NEXT_LINK: "https://bmc.example/redfish/v1/Systems?$skip=1",
         f"{RF_MEMBERS}@odata.count": 99,
     }
     page2 = {
@@ -83,15 +83,42 @@ def test_run_get_paged_merges_members_and_strips_next_link(rf_conn: RedfishConne
             )
         return RedfishGetResult(path=p, success=True, data=page2, status_code=200)
 
-    with patch.object(rf_conn, "run_get", side_effect=fake_get):
+    with patch.object(rf_conn, "run_get", side_effect=fake_get) as mock_get:
         out = rf_conn.run_get_paged("/redfish/v1/Systems", max_pages=10)
 
+    assert mock_get.call_args_list[1].args[0] == "/redfish/v1/Systems?$skip=1"
     assert out.success is True
     assert out.path == "/redfish/v1/Systems"
     assert out.data is not None
     assert out.data[RF_MEMBERS] == [{"@odata.id": "/1"}, {"@odata.id": "/2"}]
     assert out.data[RF_MEMBERS_COUNT] == 2
     assert RF_MEMBERS_NEXT_LINK not in out.data
+
+
+@pytest.mark.parametrize(
+    "next_link",
+    [
+        "https://other-host.example/redfish/v1/Systems?$skip=1",
+        "//other-host.example/redfish/v1/Systems?$skip=1",
+        "/https://other-host.example/redfish/v1/Systems",
+    ],
+)
+def test_run_get_paged_rejects_foreign_origin_continuation(
+    rf_conn: RedfishConnection, next_link: str
+) -> None:
+    first = RedfishGetResult(
+        path="/redfish/v1/Systems",
+        success=True,
+        data={RF_MEMBERS: [{"@odata.id": "/1"}], RF_MEMBERS_NEXT_LINK: next_link},
+        status_code=200,
+    )
+    with patch.object(rf_conn, "run_get", return_value=first) as mock_get:
+        result = rf_conn.run_get_paged("/redfish/v1/Systems")
+
+    mock_get.assert_called_once_with("/redfish/v1/Systems")
+    assert result.success is True
+    assert result.data is not None
+    assert result.data[RF_MEMBERS] == [{"@odata.id": "/1"}]
 
 
 def test_run_get_paged_stops_on_followup_failure_keeps_partial_merge(
@@ -115,6 +142,9 @@ def test_run_get_paged_stops_on_followup_failure_keeps_partial_merge(
     assert out.data is not None
     assert out.data[RF_MEMBERS] == [{"@odata.id": "/1"}]
     assert RF_MEMBERS_NEXT_LINK not in out.data
+    # The failed continuation GET still consumed one request against the caller's
+    # total-request budget, so it must be charged even though it did not merge any data.
+    assert out.pages_fetched == 2
 
 
 def test_run_get_paged_respects_max_pages(rf_conn: RedfishConnection) -> None:

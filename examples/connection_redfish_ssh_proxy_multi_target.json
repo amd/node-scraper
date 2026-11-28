@@ -1,0 +1,31 @@
+{
+  "RedfishSshProxyConnectionManager": {
+    "max_workers": 2,
+    "targets": [
+      {
+        "target_key": "node-a",
+        "host": "192.168.31.1",
+        "port": 80,
+        "use_https": false,
+        "ssh": {
+          "hostname": "bmc-node-a.example.com",
+          "port": 22,
+          "username": "admin",
+          "password": "placeholder"
+        }
+      },
+      {
+        "target_key": "node-b",
+        "host": "192.168.31.1",
+        "port": 80,
+        "use_https": false,
+        "ssh": {
+          "hostname": "bmc-node-b.example.com",
+          "port": 22,
+          "username": "admin",
+          "key_filename": "/path/to/private/key"
+        }
+      }
+    ]
+  }
+}

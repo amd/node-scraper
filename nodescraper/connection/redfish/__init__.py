@@ -30,6 +30,7 @@ from .redfish_clear_log import (
     discover_clear_log_endpoints,
 )
 from .redfish_connection import (
+    AUTH_STATUS_CODES,
     RedfishConnection,
     RedfishConnectionError,
     RedfishGetResult,
@@ -40,6 +41,15 @@ from .redfish_constants import (
     RF_MEMBERS_COUNT,
     RF_MEMBERS_NEXT_LINK,
     RF_ODATA_ID,
+)
+from .redfish_discovery import (
+    RedfishTemplateNode,
+    build_template_tree,
+    collection_members,
+    is_reference_only,
+    normalize_redfish_path,
+    parse_template_segments,
+    reference_members,
 )
 from .redfish_manager import (
     MultiTargetRedfishConnection,
@@ -59,12 +69,14 @@ from .redfish_path import RedfishPath
 from .ssh_proxy_connection import SshProxyRedfishConnection
 from .ssh_proxy_manager import RedfishSshProxyConnectionManager
 from .ssh_proxy_params import RedfishSshProxyConnectionParams
+from .ssh_relay_tunnel import SshRelayAdapter, SshRelayTunnel, SshRelayTunnelError
 
 __all__ = [
     "ClearLogEndpoint",
     "ClearLogResult",
     "clear_redfish_logs",
     "discover_clear_log_endpoints",
+    "AUTH_STATUS_CODES",
     "RedfishConnection",
     "RedfishConnectionError",
     "RedfishGetResult",
@@ -74,6 +86,9 @@ __all__ = [
     "collected_multi_target_data",
     "RedfishSshProxyConnectionManager",
     "RedfishSshProxyConnectionParams",
+    "SshRelayAdapter",
+    "SshRelayTunnel",
+    "SshRelayTunnelError",
     "SshProxyRedfishConnection",
     "RedfishConnectionParams",
     "RedfishTargetParams",
@@ -85,4 +100,11 @@ __all__ = [
     "RF_MEMBERS_COUNT",
     "RF_MEMBERS_NEXT_LINK",
     "RF_ODATA_ID",
+    "RedfishTemplateNode",
+    "build_template_tree",
+    "collection_members",
+    "is_reference_only",
+    "normalize_redfish_path",
+    "parse_template_segments",
+    "reference_members",
 ]

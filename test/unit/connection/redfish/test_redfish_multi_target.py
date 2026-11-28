@@ -27,6 +27,8 @@ import logging
 from typing import cast
 from unittest.mock import MagicMock, patch
 
+from pydantic import Field
+
 from nodescraper.base import OOBandDataPlugin, RedfishDataCollector
 from nodescraper.connection.oob_ssh.oob_ssh_connection_manager import (
     OobSshConnectionManager,
@@ -37,6 +39,7 @@ from nodescraper.connection.redfish import (
     RedfishConnectionError,
     RedfishConnectionManager,
     RedfishConnectionParams,
+    redfish_params_to_ssh,
 )
 from nodescraper.enums import ExecutionStatus
 from nodescraper.interfaces import DataAnalyzer
@@ -46,6 +49,11 @@ from nodescraper.taskresulthooks.filesystemloghook import FileSystemLogHook
 
 class SampleModel(DataModel):
     label: str = ""
+
+
+class MultiResultModel(DataModel):
+    results: dict[str, str] = Field(default_factory=dict)
+    entries: list[str] = Field(default_factory=list)
 
 
 class SampleCollector(RedfishDataCollector[SampleModel, None]):
@@ -66,6 +74,14 @@ class SampleCollector(RedfishDataCollector[SampleModel, None]):
         self.result.status = ExecutionStatus.OK
         self.result.message = marker
         return self.result, SampleModel(label=marker)
+
+
+class MultiResultCollector(RedfishDataCollector[MultiResultModel, None]):
+    DATA_MODEL = MultiResultModel
+
+    def collect_data(self, args=None):
+        self.result.status = ExecutionStatus.OK
+        return self.result, self.connection.data
 
 
 class SampleAnalyzer(DataAnalyzer[SampleModel, None]):
@@ -165,6 +181,7 @@ def test_one_bmc_collection_failure_stays_warning(system_info: SystemInfo) -> No
         max_workers=2,
         failed_targets={"offline": "Redfish connection failed for target 'offline'"},
     )
+    multi.multi_target_data["bad"] = SampleModel(label="stale")
     collector = SampleCollector(
         system_info=system_info,
         connection=cast(RedfishConnection, multi),
@@ -174,14 +191,34 @@ def test_one_bmc_collection_failure_stays_warning(system_info: SystemInfo) -> No
 
     result, data = collector.collect_data()
 
-    assert data is None
+    assert isinstance(data, SampleModel)
+    assert data.label == "good"
     assert result.status == ExecutionStatus.WARNING
     assert result.status <= ExecutionStatus.WARNING
     assert multi.multi_target_data["good"].label == "good"
-    assert "bad" not in multi.multi_target_data
+    assert multi.multi_target_data["bad"].label == "stale"
     assert "offline" not in result.message
     assert "[good] good" in result.message
     assert "bad" in result.message
+
+
+def test_multi_target_merge_preserves_dict_and_list_data(
+    system_info: SystemInfo,
+) -> None:
+    """Target-keyed dictionaries and list entries from each target are retained."""
+    first = MagicMock(data=MultiResultModel(results={"same": "a"}, entries=["a"]))
+    second = MagicMock(data=MultiResultModel(results={"same": "b"}, entries=["b"]))
+    multi = MultiTargetRedfishConnection({"node-a": first, "node-b": second})
+    collector = MultiResultCollector(
+        system_info=system_info,
+        connection=cast(RedfishConnection, multi),
+        logger=logging.getLogger("multi-target-test"),
+    )
+
+    _result, data = collector.collect_data()
+
+    assert data.results == {"node-a:same": "a", "node-b:same": "b"}
+    assert set(data.entries) == {"a", "b"}
 
 
 def test_missed_connect_stays_off_the_plugin_result(system_info: SystemInfo) -> None:
@@ -330,3 +367,30 @@ def test_oob_ssh_uses_top_level_host_beside_targets(mock_shell, system_info: Sys
 
     assert result.status == ExecutionStatus.OK
     assert mock_shell.call_args.args[0].hostname == "bmc-ssh.example"
+
+
+@patch("nodescraper.connection.oob_ssh.oob_ssh_connection_manager.RemoteShell")
+def test_oob_ssh_passes_allow_unknown_hosts(mock_shell, system_info: SystemInfo) -> None:
+    """allow_unknown_hosts on the Redfish block reaches the BMC SSH params."""
+    mock_shell.return_value = MagicMock()
+    manager = OobSshConnectionManager(
+        system_info=system_info,
+        connection_args=RedfishConnectionParams(
+            host="bmc.example.com",
+            username="admin",
+            allow_unknown_hosts=True,
+        ),
+    )
+
+    result = manager.connect()
+
+    assert result.status == ExecutionStatus.OK
+    assert mock_shell.call_args.args[0].allow_unknown_hosts is True
+
+
+def test_redfish_params_to_ssh_keeps_strict_host_keys_by_default() -> None:
+    ssh_params = redfish_params_to_ssh(
+        RedfishConnectionParams(host="bmc.example.com", username="admin")
+    )
+
+    assert ssh_params.allow_unknown_hosts is False

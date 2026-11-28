@@ -34,7 +34,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from nodescraper.cli.inputargtypes import ModelArgHandler
 from nodescraper.configbuilder import ConfigBuilder
@@ -150,6 +150,129 @@ def get_plugin_configs(
         plugin_configs.append(plugin_input_config)
 
     return plugin_configs
+
+
+def _arg_models(plugin_cls: type, section: str) -> list[type[BaseModel]]:
+    """Return the pydantic models that accept one plugin config section.
+
+    Args:
+        plugin_cls: Plugin class named in the config.
+        section: collection_args or analysis_args.
+
+    Returns:
+        Model classes for that section. Empty when the plugin has none.
+    """
+    if section == "analysis_args":
+        model = getattr(plugin_cls, "ANALYZER_ARGS", None)
+        return [model] if isinstance(model, type) else []
+    collector_args = getattr(plugin_cls, "COLLECTOR_ARGS", None)
+    if isinstance(collector_args, dict):
+        return [model for model in collector_args.values() if isinstance(model, type)]
+    if isinstance(collector_args, type):
+        return [collector_args]
+    return []
+
+
+def _merged_section(plugin_args: dict, global_args: dict, section: str) -> object:
+    """Merge one args section, with the plugin value overriding the global value.
+
+    Args:
+        plugin_args: Per-plugin config entry.
+        global_args: Config-wide args applied to every plugin.
+        section: collection_args or analysis_args.
+
+    Returns:
+        The merged mapping, or a string describing a value that is not an object.
+    """
+    merged: dict = {}
+    for source_name, source in (("global_args", global_args), ("plugin", plugin_args)):
+        if not isinstance(source, dict) or section not in source:
+            continue
+        value = source[section]
+        if source_name == "plugin" and value is None:
+            continue
+        if not isinstance(value, dict):
+            return f"{section} in {source_name} must be an object, got {type(value).__name__}"
+        merged.update(value)
+    return merged
+
+
+def _validate_section(plugin_name: str, plugin_cls: type, payload: dict, section: str) -> list[str]:
+    """Check one args object against the plugin models that declare its fields.
+
+    Args:
+        plugin_name: Plugin name from the config.
+        plugin_cls: Registered plugin class.
+        payload: Merged args for this section.
+        section: collection_args or analysis_args.
+
+    Returns:
+        Human-readable problems. Empty when the values match the models.
+    """
+    problems: list[str] = []
+    for model in _arg_models(plugin_cls, section):
+        subset = {key: value for key, value in payload.items() if key in model.model_fields}
+        if not subset:
+            continue
+        try:
+            current = model().model_dump()
+        except ValidationError:
+            current = {}
+        current.update(subset)
+        try:
+            model.model_validate(current)
+        except ValidationError as exc:
+            for item in exc.errors(include_url=False):
+                field = ".".join(str(part) for part in item.get("loc", ())) or section
+                if field not in subset and not any(field.startswith(f"{key}.") for key in subset):
+                    continue
+                problems.append(
+                    f"Invalid {section} for {plugin_name}: {field}: {item['msg']} "
+                    f"(got {item.get('input')!r})"
+                )
+    return problems
+
+
+def validate_plugin_config_types(
+    plugin_configs: list[PluginConfig], plugin_registry: PluginRegistry
+) -> None:
+    """Reject plugin config values whose types do not match the plugin arg models.
+
+    Args:
+        plugin_configs: Configs that will be merged and run.
+        plugin_registry: Registry used to look up each plugin.
+
+    Returns:
+        None
+
+    Raises:
+        argparse.ArgumentTypeError: when a plugin is unknown or an arg has the wrong type.
+    """
+    merged = PluginExecutor.merge_configs(plugin_configs)
+    problems: list[str] = []
+    entries = list(merged.plugins.items())
+    entries.extend(
+        (post_action.plugin, post_action.plugin_args) for post_action in merged.post_action_plugins
+    )
+    for plugin_name, plugin_args in entries:
+        try:
+            plugin_cls = plugin_registry.plugins[plugin_name]
+        except KeyError:
+            problems.append(f"Unknown plugin in plugin config: {plugin_name}")
+            continue
+        if not isinstance(plugin_args, dict):
+            problems.append(
+                f"Plugin config for {plugin_name} must be an object, got {type(plugin_args).__name__}"
+            )
+            continue
+        for section in ("collection_args", "analysis_args"):
+            payload = _merged_section(plugin_args, merged.global_args, section)
+            if isinstance(payload, str):
+                problems.append(f"Invalid {section} for {plugin_name}: {payload}")
+                continue
+            problems.extend(_validate_section(plugin_name, plugin_cls, payload, section))
+    if problems:
+        raise argparse.ArgumentTypeError("\n".join(problems))
 
 
 def build_config(

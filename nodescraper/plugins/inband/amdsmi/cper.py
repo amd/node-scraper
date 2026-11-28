@@ -30,6 +30,9 @@ from typing import Dict, Optional
 
 from nodescraper.enums import EventCategory, EventPriority
 
+# Event data is limited to 100KB, so events name only a sample of the CPER files.
+MAX_EVENT_CPER_FILES = 20
+
 
 class CperAnalysisTaskMixin:
     def analyzer_cpers(
@@ -59,7 +62,7 @@ class CperAnalysisTaskMixin:
                 description="CPER data found but analysis is not implemented",
                 data={
                     "cper_file_count": len(cper_data),
-                    "cper_files": list(cper_data.keys()),
+                    "cper_files": list(cper_data.keys())[:MAX_EVENT_CPER_FILES],
                     "note": "CPER analysis requires additional dependencies not currently available",
                 },
             )

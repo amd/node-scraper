@@ -25,8 +25,11 @@
 ###############################################################################
 from __future__ import annotations
 
+import logging
 from logging import Logger
 from typing import Any, ClassVar, Optional, Union
+
+from paramiko.ssh_exception import SSHException
 
 from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
 from nodescraper.interfaces.connectionmanager import ConnectionManager
@@ -34,17 +37,32 @@ from nodescraper.interfaces.taskresulthook import TaskResultHook
 from nodescraper.models import SystemInfo, TaskResult
 from nodescraper.utils import get_exception_traceback
 
-from ..inband.inbandremote import RemoteShell, SSHConnectionError
+from ..inband.inbandremote import (
+    RemoteShell,
+    SSHConnectionError,
+    WarningPolicyRemoteShell,
+)
+from ..oob_ssh.bmc_relay import ChannelMode
 from .redfish_connection import RedfishConnectionError
 from .redfish_manager import MultiTargetRedfishConnection, _build_base_url
-from .ssh_proxy_connection import SshProxyRedfishConnection
+from .ssh_proxy_connection import MODE_CURL, SshProxyRedfishConnection
 from .ssh_proxy_params import RedfishSshProxyConnectionParams
+from .ssh_relay_tunnel import SshRelayTunnel
+
+# Errors that closing a connection, its tunnel or its SSH session can raise.
+_CLOSE_ERRORS = (OSError, SSHException, EOFError)
 
 
 class RedfishSshProxyConnectionManager(
     ConnectionManager[SshProxyRedfishConnection, RedfishSshProxyConnectionParams]
 ):
-    """SSH to a BMC and curl Redfish on an address reachable only from that host (AMC)."""
+    """SSH to a BMC and reach Redfish on an address reachable only from that host (AMC).
+
+    Each target's channel_mode picks how requests cross the BMC: an SSH port forward
+    ("direct-tcpip", the default), a relay command such as socat or nc run on the BMC
+    ("exec"), port forwarding with a fallback to the relay ("auto"), or curl run on the BMC
+    for each request ("curl", the legacy method).
+    """
 
     CONNECTION_ARGS_MODEL: ClassVar[type[RedfishSshProxyConnectionParams]] = (
         RedfishSshProxyConnectionParams
@@ -71,7 +89,7 @@ class RedfishSshProxyConnectionManager(
         )
 
     def connect(self) -> TaskResult:
-        """Open BMC SSH and verify AMC Redfish via curl.
+        """Open BMC SSH and verify AMC Redfish through each target's channel_mode.
 
         Returns:
             TaskResult: Connection result. One failed target is a warning when another connects.
@@ -253,7 +271,10 @@ class RedfishSshProxyConnectionManager(
             return key, None, description
 
     def _open_proxy(self, params: RedfishSshProxyConnectionParams) -> SshProxyRedfishConnection:
-        """Open one BMC SSH session and verify the AMC Redfish root.
+        """Open one BMC SSH session, create its tunnel and verify the AMC Redfish root.
+
+        The "direct-tcpip", "exec" and "auto" modes create an SshRelayTunnel to the AMC on the
+        BMC session. "curl" needs no tunnel, because curl runs on the BMC.
 
         Args:
             params: Single-target SSH-proxy parameters.
@@ -268,19 +289,35 @@ class RedfishSshProxyConnectionManager(
             raise ValueError("SSH-proxy target requires host and ssh")
         base_url = _build_base_url(str(params.host), params.port, params.use_https)
         self.logger.info(
-            "Connecting SSH proxy Redfish: ssh=%s curl=%s",
+            "Connecting SSH proxy Redfish: ssh=%s channel_mode=%s target=%s",
             params.ssh.hostname,
+            params.channel_mode,
             base_url,
         )
-        shell = RemoteShell(params.ssh)
+        shell_cls = WarningPolicyRemoteShell if params.allow_unknown_host_keys else RemoteShell
+        shell = shell_cls(params.ssh)
+        tunnel: Optional[SshRelayTunnel] = None
         conn: Optional[SshProxyRedfishConnection] = None
         try:
             shell.connect_ssh()
+            if params.channel_mode != MODE_CURL:
+                port = params.port
+                if port is None:
+                    port = 443 if params.use_https else 80
+                tunnel = SshRelayTunnel(
+                    shell,
+                    str(params.host),
+                    port,
+                    mode=ChannelMode(params.channel_mode),
+                    exec_relay_cmd=params.exec_relay_cmd,
+                )
             conn = SshProxyRedfishConnection(
                 shell=shell,
                 base_url=base_url,
                 timeout=params.timeout_seconds,
                 api_root=params.api_root,
+                tunnel=tunnel,
+                channel_mode=params.channel_mode,
             )
             conn.get_service_root()
             return conn
@@ -288,15 +325,14 @@ class RedfishSshProxyConnectionManager(
             if conn is not None:
                 self._close_proxy(conn)
             else:
-                try:
-                    shell.client.close()
-                except Exception:
-                    pass
+                if tunnel is not None:
+                    tunnel.stop()
+                _close_shell(shell)
             raise
 
     @staticmethod
     def _close_proxy(conn: SshProxyRedfishConnection) -> None:
-        """Close the curl wrapper and the BMC SSH session.
+        """Close the connection, its tunnel and the BMC SSH session.
 
         Args:
             conn: SSH-proxy Redfish connection to close.
@@ -304,26 +340,49 @@ class RedfishSshProxyConnectionManager(
         Returns:
             None.
         """
-        conn.close()
         try:
-            conn._shell.client.close()
-        except Exception:
-            pass
+            conn.close()
+            if conn._tunnel is not None:
+                conn._tunnel.stop()
+        finally:
+            _close_shell(conn._shell)
 
     def disconnect(self) -> None:
-        """Close every SSH-proxy session and keep collected multi-target data."""
+        """Close every SSH-proxy session and keep collected multi-target data.
+
+        A target that fails to close is logged, and the remaining targets are still closed.
+        """
         conn = self.connection
-        if isinstance(conn, MultiTargetRedfishConnection):
-            self._multi_target_data: dict = dict(conn.multi_target_data)
-            for target_conn in conn.target_connections.values():
-                if isinstance(target_conn, SshProxyRedfishConnection):
-                    self._close_proxy(target_conn)
-                else:
-                    target_conn.close()
-            self.target_connections = {}
-        elif isinstance(conn, SshProxyRedfishConnection):
-            self._close_proxy(conn)
-        super().disconnect()
+        try:
+            if isinstance(conn, MultiTargetRedfishConnection):
+                self._multi_target_data: dict = dict(conn.multi_target_data)
+                for key, target_conn in conn.target_connections.items():
+                    self._close_target(key, target_conn)
+                self.target_connections = {}
+            elif isinstance(conn, SshProxyRedfishConnection):
+                self._close_target(None, conn)
+        finally:
+            super().disconnect()
+
+    def _close_target(self, key: Optional[str], conn: Any) -> None:
+        """Close one target connection, logging a failure instead of raising it.
+
+        Args:
+            key: Target key, or None for a single-target connection.
+            conn: SshProxyRedfishConnection, or another connection with close().
+        """
+        try:
+            if isinstance(conn, SshProxyRedfishConnection):
+                self._close_proxy(conn)
+            else:
+                conn.close()
+        except _CLOSE_ERRORS as exc:
+            label = f"target {key!r}" if key is not None else "the BMC"
+            self.logger.warning(
+                "SSH proxy: closing the connection to %s failed, continuing with the rest: %s",
+                label,
+                exc,
+            )
 
 
 def _proxy_target_key(target: RedfishSshProxyConnectionParams) -> str:
@@ -340,3 +399,20 @@ def _proxy_target_key(target: RedfishSshProxyConnectionParams) -> str:
     if target.ssh is not None:
         return str(target.ssh.hostname)
     return str(target.host)
+
+
+def _close_shell(shell: RemoteShell) -> None:
+    """Close a BMC SSH client during cleanup, logging when the close fails.
+
+    Args:
+        shell: RemoteShell whose SSH client is closed.
+
+    Returns:
+        None.
+    """
+    try:
+        shell.client.close()
+    except _CLOSE_ERRORS as exc:
+        logging.getLogger("nodescraper").debug(
+            "SSH proxy: skipped closing the BMC SSH session, close failed: %s", exc
+        )

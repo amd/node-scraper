@@ -108,6 +108,8 @@ class EthtoolInfo(BaseModel):
     port: Optional[str] = None  # Port type (e.g., "Twisted Pair")
     auto_negotiation: Optional[str] = None  # Auto-negotiation status (e.g., "on", "off")
     link_detected: Optional[str] = None  # Link detection status (e.g., "yes", "no")
+    module_eeprom: Optional[str] = None  # Raw ethtool -m output
+    ring_parameters: Optional[str] = None  # Raw ethtool -g output
 
 
 class NetworkDataModel(DataModel):
@@ -121,4 +123,5 @@ class NetworkDataModel(DataModel):
     # ethtool -S vendor-parsed counters for netdevs whose driver matches a known vendor
     ethtool_netdevs: List[str] = Field(default_factory=list)
     ethtool_statistics: List[EthtoolStatistics] = Field(default_factory=list)
+    ip_link: Optional[str] = None  # Raw output of ip link show
     accessible: Optional[bool] = None  # Network accessibility check via ping

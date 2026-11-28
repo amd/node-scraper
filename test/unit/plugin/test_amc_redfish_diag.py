@@ -39,6 +39,12 @@ from nodescraper.plugins.ooband.amc_redfish_diag import (
     AmcRedfishDiagCollectorArgs,
     AmcRedfishDiagPlugin,
 )
+from nodescraper.plugins.ooband.amc_redfish_diag.amc_diag_analyzer import (
+    AmcDiagAnalyzer,
+)
+from nodescraper.plugins.ooband.amc_redfish_diag.analyzer_args import (
+    AmcDiagAnalyzerArgs,
+)
 from nodescraper.taskresulthooks.filesystemloghook import FileSystemLogHook
 
 
@@ -58,9 +64,9 @@ def test_amc_redfish_diag_plugin_registers():
     assert "RedfishSshProxyConnectionManager" in PluginRegistry().connection_managers
 
 
-def test_amc_redfish_diag_plugin_is_collection_only():
-    assert AmcRedfishDiagPlugin.ANALYZER is None
-    assert AmcRedfishDiagPlugin.ANALYZER_ARGS is None
+def test_amc_redfish_diag_plugin_has_analyzer():
+    assert AmcRedfishDiagPlugin.ANALYZER is AmcDiagAnalyzer
+    assert AmcRedfishDiagPlugin.ANALYZER_ARGS is AmcDiagAnalyzerArgs
 
 
 def test_amc_collector_no_jobs(amc_collector):

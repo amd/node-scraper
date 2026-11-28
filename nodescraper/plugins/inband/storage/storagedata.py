@@ -23,6 +23,8 @@
 # SOFTWARE.
 #
 ###############################################################################
+from typing import Optional
+
 from pydantic import BaseModel, field_serializer, field_validator
 
 from nodescraper.models import DataModel
@@ -68,3 +70,4 @@ class DeviceStorageData(BaseModel):
 
 class StorageDataModel(DataModel):
     storage_data: dict[str, DeviceStorageData]
+    mount_table: Optional[str] = None

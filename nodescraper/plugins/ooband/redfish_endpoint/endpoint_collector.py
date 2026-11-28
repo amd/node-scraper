@@ -331,7 +331,7 @@ class RedfishEndpointCollector(
 
         # 1) Tree discovery: only when discover_tree is explicitly true
         if use_tree:
-            api_root = getattr(self.connection, "api_root", "redfish/v1")
+            api_root = self._default_discovery_root()
             max_depth = getattr(args, "tree_max_depth", 2) if args else 2
             max_endpoints = (getattr(args, "tree_max_endpoints", 0) or 0) if args else 0
             max_collection_pages = getattr(args, "tree_max_collection_pages", 1) if args else 1

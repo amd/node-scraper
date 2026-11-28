@@ -291,7 +291,11 @@ def _gen_str_table(
     border = "+" + "+".join("-" * (width + 2) for width in col_widths) + "+"
 
     def render_physical_row(parts: list[str]) -> str:
-        return "| " + " | ".join(part.ljust(width) for part, width in zip(parts, col_widths)) + " |"
+        return (
+            "| "
+            + " | ".join(part.ljust(width) for part, width in zip(parts, col_widths, strict=False))
+            + " |"
+        )
 
     table_lines = [border, render_physical_row(headers), border]
     for wrapped_row in wrapped_rows:

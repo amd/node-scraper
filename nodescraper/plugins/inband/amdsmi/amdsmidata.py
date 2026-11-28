@@ -326,6 +326,31 @@ class Partition(BaseModel):
     compute_partition: list[PartitionCompute] = Field(default_factory=list)
 
 
+_GFX_ARCHITECTURE = {
+    "gfx900": "GCN5.0",
+    "gfx906": "GCN5.1",
+    "gfx908": "CDNA",
+    "gfx90a": "CDNA2",
+    "gfx942": "CDNA3",
+    "gfx950": "CDNA4",
+    "gfx1250": "CDNA5",
+}
+
+
+def gpu_architecture(target_graphics_version: Optional[str]) -> Optional[str]:
+    """Label a gfx id with its GPU architecture generation.
+
+    Args:
+        target_graphics_version: amd-smi target graphics version, such as gfx950.
+
+    Returns:
+        The architecture label, or None when the id is missing or unknown.
+    """
+    if not target_graphics_version:
+        return None
+    return _GFX_ARCHITECTURE.get(target_graphics_version.strip().casefold())
+
+
 ### STATIC DATA ###
 class StaticAsic(BaseModel):
     market_name: str
@@ -339,6 +364,15 @@ class StaticAsic(BaseModel):
     oam_id: Union[int, str]  # can be N/A
     num_compute_units: Union[int, str]  # can be N/A
     target_graphics_version: str
+
+    @computed_field
+    def architecture(self) -> Optional[str]:
+        """GPU architecture generation derived from the gfx id.
+
+        Returns:
+            The architecture label, or None when the gfx id is unknown.
+        """
+        return gpu_architecture(self.target_graphics_version)
 
 
 class StaticBus(AmdSmiBaseModel):

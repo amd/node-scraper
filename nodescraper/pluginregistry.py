@@ -31,13 +31,8 @@ import pkgutil
 import threading
 import types
 from collections.abc import MutableMapping
+from importlib.metadata import EntryPoints
 from typing import Callable, Iterable, Iterator, Optional
-
-# Python 3.9 compatibility: EntryPoints type was added in 3.10
-try:
-    from importlib.metadata import EntryPoints  # type: ignore[attr-defined]
-except ImportError:
-    EntryPoints = Iterable  # type: ignore[misc, assignment]
 
 import nodescraper.connection as internal_connections
 import nodescraper.plugins as internal_plugins
@@ -396,12 +391,7 @@ class PluginRegistry:
     @staticmethod
     def _load_entry_points_uncached(entry_point: str) -> EntryPoints:
         """Internal: Load entry points without caching logic."""
-        try:
-            eps: EntryPoints = importlib.metadata.entry_points(group=entry_point)  # type: ignore[call-arg]
-        except TypeError:
-            all_eps: EntryPoints = importlib.metadata.entry_points()  # type: ignore[assignment]
-            eps = all_eps.get(entry_point, [])  # type: ignore[assignment, attr-defined, arg-type]
-        return eps
+        return importlib.metadata.entry_points(group=entry_point)
 
     @staticmethod
     def load_entry_points(entry_point: str) -> EntryPoints:

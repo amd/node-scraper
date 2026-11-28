@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "Automated data collection and analysis for system debug."
 authors = [{ name = "AMD" }]
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 
 keywords = [
@@ -62,6 +62,7 @@ AmdSmiFlavorPlugin = "nodescraper.plugins.inband.amdsmi.amdsmi_flavor_plugin:Amd
 AmdSmiPlugin = "nodescraper.plugins.inband.amdsmi.amdsmi_plugin:AmdSmiPlugin"
 BmcJournalctlPlugin = "nodescraper.plugins.ooband.bmc_journalctl.bmc_journalctl_plugin:BmcJournalctlPlugin"
 BiosPlugin = "nodescraper.plugins.inband.bios.bios_plugin:BiosPlugin"
+BmcFruPlugin = "nodescraper.plugins.ooband.bmc_fru_plugin.fru_plugin:BmcFruPlugin"
 CmdlinePlugin = "nodescraper.plugins.inband.cmdline.cmdline_plugin:CmdlinePlugin"
 DeviceEnumerationPlugin = "nodescraper.plugins.inband.device_enumeration.device_enumeration_plugin:DeviceEnumerationPlugin"
 DimmPlugin = "nodescraper.plugins.inband.dimm.dimm_plugin:DimmPlugin"
@@ -77,7 +78,9 @@ Mi4xxServiceabilityPlugin = "nodescraper.plugins.serviceability.mi4xx.serviceabi
 NetworkPlugin = "nodescraper.plugins.inband.network.network_plugin:NetworkPlugin"
 NicPlugin = "nodescraper.plugins.inband.nic.nic_plugin:NicPlugin"
 NvmePlugin = "nodescraper.plugins.inband.nvme.nvme_plugin:NvmePlugin"
+OobAmcArchivePlugin = "nodescraper.plugins.ooband.bmc_archive.bmc_archive_plugin:OobAmcArchivePlugin"
 OobBmcArchivePlugin = "nodescraper.plugins.ooband.bmc_archive.bmc_archive_plugin:OobBmcArchivePlugin"
+OobCperPlugin = "nodescraper.plugins.ooband.oob_cper.oob_cper_plugin:OobCperPlugin"
 OobGenericCollectionPlugin = "nodescraper.plugins.generic_collection.oob_plugin:OobGenericCollectionPlugin"
 OsPlugin = "nodescraper.plugins.inband.os.os_plugin:OsPlugin"
 PackagePlugin = "nodescraper.plugins.inband.package.package_plugin:PackagePlugin"
@@ -107,17 +110,20 @@ AllIbPlugins = "nodescraper.pluginrecipe.all_ib_plugins:AllIbPlugins"
 
 [tool.black]
 line-length = 100
-target_version = ['py39']
+target_version = ['py310']
 
 [tool.isort]
 profile = "black"
+
+[tool.ruff]
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["F", "B", "T20", "N", "W", "I", "E"]
 ignore = ["E501", "N806"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 mypy_path = ["test/unit"]
 explicit_package_bases = true
 

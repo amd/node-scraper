@@ -1,0 +1,29 @@
+{
+  "name": "Redfish inventory",
+  "desc": "Collect Redfish inventory and compare firmware across connected targets.",
+  "global_args": {},
+  "plugins": {
+    "RedfishInventoryPlugin": {
+      "collection_args": {
+        "profile": "all",
+        "max_pages": 1,
+        "enabled": {
+          "chassis": true,
+          "managers": true,
+          "assembly": true,
+          "power": true,
+          "fru": true,
+          "metrics": false,
+          "update_service": true,
+          "systems": true,
+          "memory": true,
+          "processors": true
+        }
+      },
+      "analysis_args": {
+        "compare_firmware": true
+      }
+    }
+  },
+  "result_collators": {}
+}

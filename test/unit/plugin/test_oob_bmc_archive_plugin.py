@@ -29,6 +29,10 @@ import pytest
 
 from nodescraper.base import OOBSSHDataPlugin
 from nodescraper.connection.inband.inband import BinaryFileArtifact, CommandArtifact
+from nodescraper.connection.oob_ssh import (
+    AmcInBandConnectionManager,
+    AmcShellHopConnectionManager,
+)
 from nodescraper.connection.redfish import RedfishConnectionManager
 from nodescraper.enums import ExecutionStatus, OSFamily, SystemLocation
 from nodescraper.models import SystemInfo, TaskResult
@@ -36,6 +40,7 @@ from nodescraper.pluginregistry import PluginRegistry
 from nodescraper.plugins.ooband.bmc_archive import (
     BmcArchiveCollector,
     BmcArchiveCollectorArgs,
+    OobAmcArchivePlugin,
     OobBmcArchivePlugin,
     PathSpec,
 )
@@ -74,6 +79,16 @@ def test_oob_bmc_archive_plugin_registers():
 def test_oob_bmc_archive_plugin_uses_redfish_connection_manager_like_oob_generic_collection():
     assert issubclass(OobBmcArchivePlugin, OOBSSHDataPlugin)
     assert OobBmcArchivePlugin.CONNECTION_TYPE is RedfishConnectionManager
+
+
+def test_oob_amc_archive_plugin_registers():
+    assert OobAmcArchivePlugin.is_valid()
+    assert OobAmcArchivePlugin.ANALYZER is None
+    assert OobAmcArchivePlugin.COLLECTOR is BmcArchiveCollector
+    assert OobAmcArchivePlugin.COLLECTOR_ARGS is BmcArchiveCollectorArgs
+    assert OobAmcArchivePlugin.CONNECTION_TYPE is AmcInBandConnectionManager
+    assert OobAmcArchivePlugin.FALLBACK_CONNECTION_TYPE is AmcShellHopConnectionManager
+    assert "OobAmcArchivePlugin" in PluginRegistry().plugins
 
 
 def test_plugin_log_directory_name_uses_oob_prefix():

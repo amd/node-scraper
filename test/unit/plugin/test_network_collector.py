@@ -786,7 +786,7 @@ def test_collect_data_includes_ethtool_statistics(collector, conn_mock):
 
 
 def test_collect_ethtool_info_skips_loopback_driver_command(collector):
-    """Loopback interfaces skip only the ethtool -i driver command."""
+    """Loopback interfaces skip ethtool -i, ethtool -m, and ethtool -g."""
     loopback = NetworkInterface(name="lo", flags=["LOOPBACK"])
     collector._run_sut_cmd = MagicMock(
         return_value=MagicMock(exit_code=0, stdout="", command="ethtool lo")
@@ -874,3 +874,45 @@ def test_collect_data_skips_non_vendor_netdev(collector, conn_mock):
     assert data.ethtool_netdevs == []
     assert data.ethtool_statistics == []
     assert ethtool_s_called["value"] is False
+
+
+def test_collect_data_reads_link_module_and_rings(collector, conn_mock):
+    """ip link show, ethtool -m, and ethtool -g are kept. A failed -m is a warning."""
+    collector.system_info.os_family = OSFamily.LINUX
+    link_output = "2: eth0: <BROADCAST,UP> mtu 1500 state UP\n"
+
+    def run_sut_cmd_side_effect(cmd, **kwargs):
+        if "addr show" in cmd:
+            return MagicMock(exit_code=0, stdout=IP_ADDR_OUTPUT, command=cmd, stderr="")
+        if cmd == "ip link show":
+            return MagicMock(exit_code=0, stdout=link_output, command=cmd, stderr="")
+        if cmd == "ethtool -m eth0":
+            return MagicMock(exit_code=1, stdout="", command=cmd, stderr="no module")
+        if cmd == "ethtool -g eth0":
+            return MagicMock(
+                exit_code=0,
+                stdout="Ring parameters for eth0:\nPre-set maximums:\n",
+                command=cmd,
+                stderr="",
+            )
+        if "ethtool" in cmd or "route" in cmd or "rule" in cmd or "neighbor" in cmd:
+            return MagicMock(exit_code=1, stdout="", command=cmd, stderr="")
+        if "lldpcli" in cmd or "lldpctl" in cmd:
+            return MagicMock(exit_code=1, stdout="", command=cmd, stderr="")
+        return MagicMock(exit_code=1, stdout="", command=cmd, stderr="")
+
+    collector._run_sut_cmd = MagicMock(side_effect=run_sut_cmd_side_effect)
+
+    result, data = collector.collect_data()
+
+    assert result.status == ExecutionStatus.OK
+    assert data is not None
+    assert data.ip_link == link_output
+    assert data.ethtool_info["eth0"].ring_parameters.startswith("Ring parameters")
+    assert data.ethtool_info["eth0"].module_eeprom is None
+    warning = next(
+        event
+        for event in result.events
+        if event.description == "ethtool -m unavailable for interface: eth0"
+    )
+    assert warning.priority == EventPriority.WARNING

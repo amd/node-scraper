@@ -1,0 +1,49 @@
+{
+  "global_args": {},
+  "plugins": {
+    "BiosPlugin": {
+      "analysis_args": {
+        "exp_bios_version": "3.5"
+      }
+    },
+    "CmdlinePlugin": {
+      "analysis_args": {
+        "required_cmdline": ["selinux=0", "console=tty0"],
+        "banned_cmdline": ["quiet"]
+      }
+    },
+    "DkmsPlugin": {
+      "analysis_args": {
+        "dkms_status": "amdgpu/6.11",
+        "dkms_version": "dkms-3.1",
+        "regex_match": true
+      }
+    },
+    "KernelPlugin": {
+      "analysis_args": {
+        "exp_kernel": "5.11-generic"
+      }
+    },
+    "OsPlugin": {
+      "analysis_args": {
+        "exp_os": "Ubuntu 22.04.2 LTS"
+      }
+    },
+    "PackagePlugin": {
+      "analysis_args": {
+        "exp_package_ver": {
+          "gcc": "11.4.0"
+        },
+        "regex_match": false
+      }
+    },
+    "RocmPlugin": {
+      "analysis_args": {
+        "exp_rocm": "6.5"
+      }
+    }
+  },
+  "result_collators": {},
+  "name": "plugin_config",
+  "desc": "My golden config"
+}

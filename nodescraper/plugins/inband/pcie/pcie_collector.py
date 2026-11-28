@@ -92,6 +92,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
 
     DATA_MODEL = PcieDataModel
 
+    CMD_PCITOOL_TREE = "pcitool -t"
     CMD_LSPCI_VERBOSE = "lspci -vvv"
     CMD_LSPCI_VERBOSE_TREE = "lspci -vvvt"
     CMD_LSPCI_PATH = "lspci -PP"
@@ -247,13 +248,11 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         """Show lspci with -PP -D (path view with domain prefix)."""
         return self._run_os_cmd(self.CMD_LSPCI_PATH_DOMAIN, sudo=sudo)
 
-    def show_lspci_hex(self, bdf: Optional[str] = None, sudo=True) -> Optional[str]:
-        """Show lspci with -xxxx."""
-        if sudo:
-            hex_arg = "-xxxx"
-        else:
-            # Sudo required for whole pcie configuration space
-            hex_arg = "-x"
+    def show_lspci_hex(
+        self, bdf: Optional[str] = None, sudo=True, extended: bool = False
+    ) -> Optional[str]:
+        """Show lspci hex config space: -xxxx when extended and sudo, otherwise -x."""
+        hex_arg = "-xxxx" if (sudo and extended) else "-x"
 
         if bdf:
             return self._run_os_cmd(f"lspci {hex_arg} -s {bdf}", sudo=sudo)
@@ -362,6 +361,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         device_id: str,
         upstream_steps_from_gpu: Optional[int] = 0,
         sudo=True,
+        extended: bool = False,
     ) -> dict[str, PcieCfgSpace]:
         """
         - Generates a nested dictionary with the PCIe configuration space for the bdfs corresponding to the vendor/device ID
@@ -395,7 +395,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         all_bdf_cfg_space_dict = {}
         for gpu_bdf_list in bdf_list.values():
             for bdf in gpu_bdf_list:
-                new_base_dict = self.get_cfg_by_bdf(bdf, sudo=sudo)
+                new_base_dict = self.get_cfg_by_bdf(bdf, sudo=sudo, extended=extended)
                 all_bdf_cfg_space_dict[bdf] = new_base_dict
         return all_bdf_cfg_space_dict
 
@@ -626,9 +626,9 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         cap_data, ecap_data = self.discover_capability_structure(hex_data)
         return self.get_pcie_cfg(hex_data, cap_data, ecap_data)
 
-    def get_cfg_by_bdf(self, bdf: str, sudo=True) -> PcieCfgSpace:
+    def get_cfg_by_bdf(self, bdf: str, sudo=True, extended: bool = False) -> PcieCfgSpace:
         """Will fill out a PcieCfgSpace object with the PCIe configuration space for a given BDF"""
-        hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo)
+        hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo, extended=extended)
         if hex_data_raw is None:
             self._log_event(
                 category=EventCategory.IO,
@@ -732,6 +732,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         already_collected: Set[str],
         lspci_hex: Optional[str],
         sudo: bool,
+        extended: bool = False,
     ) -> Dict[str, PcieCfgSpace]:
         """Collect config space for devices not already collected on the GPU path.
 
@@ -765,7 +766,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
                 continue
             hex_data_raw = dump_by_bdf.get(bdf.lower())
             if hex_data_raw is None:
-                hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo)
+                hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo, extended=extended)
             if hex_data_raw is None:
                 self._log_event(
                     category=EventCategory.IO,
@@ -910,6 +911,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         pf_devid: Optional[int] = None,
         vf_devid: Optional[int] = None,
         collect_all_devices: bool = False,
+        collect_extended_config: bool = False,
     ) -> Optional[PcieDataModel]:
         """Will return all PCIe data in a PcieDataModel object.
 
@@ -924,6 +926,8 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         collect_all_devices : bool
             When True, also collect config space for all other PCI devices into
             ``other_pcie_cfg_space``, by default False. Not supported on ESXi.
+        collect_extended_config : bool
+            When True, read 4096-byte config space with lspci -xxxx, by default False.
 
         Returns
         -------
@@ -974,6 +978,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
                     device_id=dev_id,
                     upstream_steps_from_gpu=upstream_steps_to_collect,
                     sudo=use_sudo,
+                    extended=collect_extended_config,
                 )
                 if cfg_space:
                     pcie_cfg_dict.update(cfg_space)
@@ -985,11 +990,12 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
                     device_id=dev_id_vf,
                     upstream_steps_from_gpu=0,
                     sudo=use_sudo,
+                    extended=collect_extended_config,
                 )
                 if vf_cfg_space:
                     vf_pcie_cfg_data.update(vf_cfg_space)
 
-            lspci_hex = self.show_lspci_hex(sudo=use_sudo)
+            lspci_hex = self.show_lspci_hex(sudo=use_sudo, extended=collect_extended_config)
 
             # Optionally collect config space for all other PCI devices.
             # Stays None when not requested or when enumeration fails, so the
@@ -1003,6 +1009,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
                         already_collected=set(pcie_cfg_dict) | set(vf_pcie_cfg_data),
                         lspci_hex=lspci_hex,
                         sudo=use_sudo,
+                        extended=collect_extended_config,
                     )
 
             lspci_verbose = self.show_lspci_verbose(sudo=use_sudo)
@@ -1051,6 +1058,33 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         ecap = self.extended_cap_finder(hex_dump, 0x100)
         return cap, ecap
 
+    def _collect_pcitool_tree(self) -> None:
+        """Save the pcitool device tree when the tool is installed.
+
+        Returns:
+            None
+        """
+        if self.system_info.os_family != OSFamily.LINUX:
+            return
+        for sudo in (True, False):
+            res = self._run_sut_cmd(self.CMD_PCITOOL_TREE, sudo=sudo)
+            stdout = res.stdout if isinstance(res.stdout, str) else ""
+            if res.exit_code == 0 and stdout.strip():
+                self.result.artifacts.append(
+                    TextFileArtifact(filename="pcitool_tree.txt", contents=stdout)
+                )
+                self._log_event(
+                    category=EventCategory.IO,
+                    description="Collected pcitool device tree",
+                    priority=EventPriority.INFO,
+                )
+                return
+        self._log_event(
+            category=EventCategory.IO,
+            description="pcitool is not available",
+            priority=EventPriority.INFO,
+        )
+
     def collect_data(
         self,
         args: Optional[PcieCollectorArgs] = None,
@@ -1073,7 +1107,9 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
             args.devid_ep,
             args.devid_ep_vf,
             collect_all_devices=args.collect_all_devices,
+            collect_extended_config=args.collect_extended_config,
         )
+        self._collect_pcitool_tree()
         if pcie_data:
             self._log_event(
                 category=EventCategory.IO,

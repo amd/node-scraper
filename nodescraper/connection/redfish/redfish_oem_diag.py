@@ -80,6 +80,9 @@ RF_ANNOTATION_ALLOWABLE = f"{OEM_DIAGNOSTIC_DATA_TYPE_PARAM}@{REDFISH_ANNOTATION
 # Default max wait for BMC task (seconds)
 DEFAULT_TASK_TIMEOUT_S = 1800
 
+_TASK_PURGED_PREFIX = "Task purged"
+_MAX_404_RETRIES = 3
+
 
 def get_oem_diagnostic_allowable_values(
     conn: RedfishConnection,
@@ -204,6 +207,7 @@ def _poll_task_resource(
     """
     start = time.time()
     interval = max(int(sleep_s), 1)
+    consecutive_404 = 0
     while True:
         if time.time() - start > timeout_s:
             return None, f"Task did not complete within {timeout_s}s"
@@ -212,6 +216,7 @@ def _poll_task_resource(
         except RedfishConnectionError as exc:
             return None, str(exc)
         if poll_resp.status_code == codes.ok:
+            consecutive_404 = 0
             try:
                 body = poll_resp.json()
             except Exception:
@@ -226,8 +231,18 @@ def _poll_task_resource(
                     TaskState.killed.value,
                 ):
                     return None, f"Task did not complete: TaskState={state}"
+        elif poll_resp.status_code == codes.not_found:
+            consecutive_404 += 1
+            if consecutive_404 >= _MAX_404_RETRIES:
+                return None, (
+                    f"{_TASK_PURGED_PREFIX}: {task_path} returned 404 "
+                    f"after {_MAX_404_RETRIES} retries"
+                )
         elif poll_resp.status_code != codes.accepted:
+            consecutive_404 = 0
             return None, f"Task GET failed: {poll_resp.status_code}"
+        else:
+            consecutive_404 = 0
         time.sleep(interval)
 
 
@@ -421,9 +436,26 @@ def _download_log_and_save(
     data_uri = log_entry_json.get("AdditionalDataURI")
     if data_uri:
         data_path = _get_path_from_connection(conn, data_uri)
-        data_resp = conn.get_response(data_path)
-        if data_resp.status_code == codes.ok:
-            log_bytes = data_resp.content
+        from .ssh_proxy_connection import SshProxyRedfishConnection
+
+        if isinstance(conn, SshProxyRedfishConnection):
+            log_bytes = conn.download_binary(data_path)
+        else:
+            data_resp = conn.get_response(data_path)
+            if data_resp.status_code == codes.ok:
+                log_bytes = data_resp.content
+            else:
+                log.warning("Download failed for %s: HTTP %s", data_path, data_resp.status_code)
+        if log_bytes is None or len(log_bytes) == 0:
+            raise RedfishConnectionError(f"Failed to download diagnostic data from {data_path}")
+
+        if len(log_bytes) < 64:
+            text = log_bytes.decode("utf-8", errors="ignore").strip()
+            if text.startswith(("{", "<", "<!DOCTYPE")):
+                raise RedfishConnectionError(
+                    f"Downloaded content from {data_uri} looks like an error page"
+                    f" ({len(log_bytes)} bytes)"
+                )
 
     if output_dir:
         output_dir = Path(output_dir)
@@ -444,6 +476,67 @@ def _download_log_and_save(
             log.exception("Failed to write log metadata to %s: %s", metadata_file, e)
 
     return log_bytes
+
+
+def _recover_entry_from_entries(
+    conn: RedfishConnection,
+    log_service_path: str,
+    oem_type: Optional[str],
+    diag_type: str,
+    log: logging.Logger,
+) -> Optional[dict[str, Any]]:
+    """Search the Entries collection for the most recent matching LogEntry.
+
+    Used as a fallback when the Task resource was purged (404) after completion.
+    Iterates members in reverse order (newest first) and returns the first entry
+    that matches the requested diagnostic type.
+
+    Args:
+        conn: Redfish connection.
+        log_service_path: LogService path (e.g. redfish/v1/Systems/.../LogServices/DiagLogs).
+        oem_type: OEMDiagnosticDataType to match, or empty string.
+        diag_type: DiagnosticDataType (e.g. OEM, Manager).
+        log: Logger.
+
+    Returns:
+        LogEntry JSON dict with AdditionalDataURI, or None.
+    """
+    entries_path = f"{log_service_path.rstrip('/')}/Entries"
+    label = oem_type or diag_type
+    log.info("Task purged; searching %s for recent %s entry", entries_path, label)
+    try:
+        body, status = _get_json_if_ok(conn, entries_path)
+    except Exception as exc:
+        log.warning("Failed to GET Entries collection: %s", exc)
+        return None
+    if body is None:
+        return None
+
+    members = body.get("Members") or []
+    for member in reversed(members):
+        if not isinstance(member, dict):
+            continue
+        href = member.get(RF_ODATA_ID)
+        if not isinstance(href, str) or not href.strip():
+            continue
+        member_path = _get_path_from_connection(conn, href.strip())
+        try:
+            entry, _ = _get_json_if_ok(conn, member_path)
+        except Exception:
+            continue
+        if entry is None:
+            continue
+        if not entry.get("AdditionalDataURI"):
+            continue
+        if entry.get("DiagnosticDataType") != diag_type:
+            continue
+        if diag_type == "OEM" and entry.get("OEMDiagnosticDataType") != oem_type:
+            continue
+        log.info("Recovered LogEntry %s from Entries collection", entry.get("Id", "?"))
+        return entry
+
+    log.warning("No matching entry found in %s", entries_path)
+    return None
 
 
 def collect_oem_diagnostic_data(
@@ -545,6 +638,17 @@ def collect_oem_diagnostic_data(
             task_monitor = _get_task_monitor_uri(oem_response, conn)
         if task_path:
             task_json, poll_err = _poll_task_resource(conn, task_path, task_timeout_s, sleep_s)
+            if poll_err and poll_err.startswith(_TASK_PURGED_PREFIX):
+                log.info("%s; falling back to Entries collection", poll_err)
+                entry = _recover_entry_from_entries(conn, path_prefix, oem_type, diag_type, log)
+                if entry is not None:
+                    file_stem = oem_type or diag_type
+                    try:
+                        log_bytes = _download_log_and_save(conn, entry, file_stem, output_dir, log)
+                    except RedfishConnectionError as exc:
+                        return None, None, str(exc)
+                    return log_bytes, entry, None
+                return None, None, poll_err
             if poll_err:
                 return None, None, poll_err
         elif task_monitor:

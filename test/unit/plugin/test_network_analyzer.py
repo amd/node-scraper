@@ -195,7 +195,7 @@ def test_rdma_ethtool_vendor_warning_only(network_analyzer):
 
 
 def test_thor2_tx_pause_counters_are_warning_tier():
-    """Sync with error-scraper: TX pause/PFC counters are warning-tier, not error-tier."""
+    """TX pause and PFC counters stay on the warning tier."""
     assert "tx_pfc_frames" in Thor2EthtoolStatistics.warning_fields
     assert "tx_pfc_frames" not in Thor2EthtoolStatistics.error_fields
     assert "tx_pause_frames" in Thor2EthtoolStatistics.warning_fields

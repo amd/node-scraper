@@ -24,15 +24,39 @@
 #
 ###############################################################################
 
-from typing import Optional
+from typing import Optional, Union
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from nodescraper.models import CollectorArgs
 
 
 class JournalCollectorArgs(CollectorArgs):
-    boot: Optional[int] = Field(
+    boot: Optional[list[int]] = Field(
         default=None,
-        description="Optional boot ID to limit journal collection to a specific boot.",
+        description=(
+            "journalctl -b offsets to collect. One integer or a list of integers. "
+            "0 is the current boot and -1 is the previous boot. Omit to read the current boot."
+        ),
     )
+
+    @field_validator("boot", mode="before")
+    @classmethod
+    def normalize_boot(cls, value: Union[int, list[int], None]) -> Optional[list[int]]:
+        """Store one boot offset or many as a list.
+
+        Args:
+            value: Omitted, one offset, or a list of offsets.
+
+        Returns:
+            None when omitted, otherwise the offsets to collect.
+        """
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError("boot must be an integer offset or a list of offsets")
+        if isinstance(value, int):
+            return [value]
+        if isinstance(value, list) and not value:
+            raise ValueError("boot list is empty")
+        return value

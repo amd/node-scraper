@@ -1,0 +1,15 @@
+{
+  "RedfishSshProxyConnectionManager": {
+    "host": "192.168.31.1",
+    "port": 80,
+    "use_https": false,
+    "timeout_seconds": 60,
+    "api_root": "redfish/v1",
+    "ssh": {
+      "hostname": "bmc.example.com",
+      "port": 22,
+      "username": "admin",
+      "password": "placeholder"
+    }
+  }
+}

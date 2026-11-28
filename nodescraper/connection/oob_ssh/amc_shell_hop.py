@@ -25,6 +25,8 @@
 ###############################################################################
 from __future__ import annotations
 
+import base64
+import binascii
 import codecs
 import re
 import secrets
@@ -242,6 +244,44 @@ def _saw_exit(end: str) -> Callable[[str], bool]:
     return predicate
 
 
+def _remote_command_missing(result: CommandArtifact) -> bool:
+    """Return whether the remote shell reported that the command is not installed.
+
+    Args:
+        result: Command result from the AMC shell.
+
+    Returns:
+        True when the command name was not found.
+    """
+    text = f"{result.stdout}\n{result.stderr}".lower()
+    return result.exit_code != 0 and "not found" in text
+
+
+def _decode_od_octal(text: str) -> bytes:
+    """Decode od -b -v output into bytes.
+
+    Args:
+        text: Lines of an offset followed by octal bytes. A final line may hold only the offset.
+
+    Returns:
+        The decoded file bytes.
+
+    Raises:
+        ValueError: when a byte token is not a three digit octal value up to 377.
+    """
+    raw = bytearray()
+    for line in text.splitlines():
+        tokens = line.split()
+        for token in tokens[1:]:
+            if len(token) != 3 or any(char not in "01234567" for char in token):
+                raise ValueError(token)
+            value = int(token, 8)
+            if value > 255:
+                raise ValueError(token)
+            raw.append(value)
+    return bytes(raw)
+
+
 class ShellHopConnection(InBandConnection):
     """Run commands on the AMC through an interactive SSH session on the BMC."""
 
@@ -316,22 +356,49 @@ class ShellHopConnection(InBandConnection):
         return CommandArtifact(command=command, stdout=stdout, stderr="", exit_code=exit_code)
 
     def read_file(
-        self, filename: str, encoding: str = "utf-8", strip: bool = True
+        self,
+        filename: str,
+        encoding: Optional[str] = "utf-8",
+        strip: bool = True,
     ) -> BaseFileArtifact:
-        """Read a remote text file by running cat on the AMC.
+        """Read a remote file. Binary reads use base64, then od when base64 is missing.
 
         Args:
-            filename (str): path on the AMC
-            encoding (str): encoding used to decode the file. Defaults to utf-8.
-            strip (bool): strip whitespace from the file text. Defaults to True.
+            filename: path on the AMC
+            encoding: text encoding, or None to return the file bytes. Defaults to utf-8.
+            strip: strip whitespace from text files. Defaults to True.
 
         Returns:
             BaseFileArtifact: file contents
 
         Raises:
-            OSError: when cat exits non-zero
+            OSError: when the remote read fails or the encoded payload is invalid
         """
-        result = self.run_command(f"cat {shlex.quote(filename)}", strip=False)
+        quoted = shlex.quote(filename)
+        if encoding is None:
+            result = self.run_command(f"base64 < {quoted}", strip=False)
+            if _remote_command_missing(result):
+                result = self.run_command(f"od -b -v < {quoted}", strip=False)
+                if result.exit_code != 0:
+                    raise OSError(result.stderr or result.stdout or "od failed")
+                try:
+                    raw = _decode_od_octal(result.stdout)
+                except ValueError as exc:
+                    raise OSError("od decode failed") from exc
+            elif result.exit_code != 0:
+                raise OSError(result.stderr or result.stdout or "base64 failed")
+            else:
+                try:
+                    raw = base64.b64decode("".join(result.stdout.split()), validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise OSError("base64 decode failed") from exc
+            return BaseFileArtifact.from_bytes(
+                filename=filename,
+                raw_contents=raw,
+                encoding=None,
+                strip=False,
+            )
+        result = self.run_command(f"cat {quoted}", strip=False)
         if result.exit_code != 0:
             raise OSError(result.stderr or result.stdout or "cat failed")
         raw = result.stdout.encode(encoding, errors="replace")

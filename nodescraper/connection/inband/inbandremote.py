@@ -26,7 +26,7 @@
 import logging
 import os
 import socket
-from typing import Any, Type, Union
+from typing import Any, Optional, Type, Union
 
 import paramiko
 from paramiko.ssh_exception import (
@@ -60,26 +60,42 @@ class RemoteShell(InBandConnection):
         self,
         ssh_params: SSHConnectionParams,
         sock: Any = None,
+        verify_host_key: bool = True,
     ) -> None:
         """Creates a RemoteShell Instance.
 
         Args:
             ssh_params (SSHConnectionParams): The parameters used to initiate the SSH connection.
             sock: Optional pre-connected socket or channel for tunnelled connections (e.g. BMC → AMC).
+            verify_host_key (bool): When False, skip host-key checking: known_hosts is not loaded
+                and unknown keys are accepted with a warning. Use for hosts that share an address,
+                such as AMCs behind different BMCs, where known_hosts entries would falsely mismatch.
         """
         self.ssh_params = ssh_params
         self.sock = sock
+        self.verify_host_key = verify_host_key
         self._new_client()
 
     def _new_client(self) -> None:
         """Replace the SSH client with a new unconnected client.
 
+        When ``verify_host_key`` is False, known_hosts is not loaded and every key is accepted
+        with a warning. Otherwise hosts missing from known_hosts are handled by
+        ``host_key_policy``, or accepted with a warning (``paramiko.WarningPolicy``) when
+        ``ssh_params.allow_unknown_hosts`` is set.
+
         Returns:
             None.
         """
         self.client = paramiko.SSHClient()
+        if not self.verify_host_key:
+            self.client.set_missing_host_key_policy(paramiko.WarningPolicy())
+            return
         self.client.load_system_host_keys()
-        self.client.set_missing_host_key_policy(self.host_key_policy())
+        policy: Type[paramiko.MissingHostKeyPolicy] = self.host_key_policy
+        if self.ssh_params.allow_unknown_hosts:
+            policy = paramiko.WarningPolicy
+        self.client.set_missing_host_key_policy(policy())
 
     def _arm_channel_timeout(self) -> None:
         """Bound channel opens that do not pass their own timeout.
@@ -193,6 +209,48 @@ class RemoteShell(InBandConnection):
         finally:
             sftp.close()
 
+    def read_files_with_errors(
+        self, filenames: list[str], timeout: Optional[float] = None
+    ) -> list[Union[bytes, Exception]]:
+        """Read remote files through one SFTP session, tolerating files that cannot be read.
+
+        Unlike read_files, one unreadable file does not fail the whole batch.
+
+        Args:
+            filenames: Remote paths to read.
+            timeout: Seconds to wait on each SFTP operation. When an operation times out the
+                session is treated as stalled: that file and all remaining files are returned
+                as the timeout error without further waiting. None waits indefinitely.
+
+        Returns:
+            One item per filename, in the same order: the file contents, or the exception
+            raised while reading that file.
+
+        Raises:
+            Exception: When the SFTP session itself cannot be opened (e.g. no SFTP subsystem).
+        """
+        self._arm_channel_timeout()
+        sftp = self.client.open_sftp()
+        try:
+            if timeout is not None:
+                channel = sftp.get_channel()
+                if channel is not None:
+                    channel.settimeout(timeout)
+            results: list[Union[bytes, Exception]] = []
+            for index, filename in enumerate(filenames):
+                try:
+                    with sftp.open(filename, "rb") as remote_file:
+                        results.append(remote_file.read())
+                except (socket.timeout, TimeoutError) as exc:
+                    # A stalled session would cost another full timeout per file; stop using it.
+                    results.extend([exc] * (len(filenames) - index))
+                    break
+                except (OSError, SSHException, EOFError) as exc:
+                    results.append(exc)
+            return results
+        finally:
+            sftp.close()
+
     def run_command(
         self,
         command: str,
@@ -263,3 +321,13 @@ class RemoteShell(InBandConnection):
             stderr=stderr_str.strip() if strip else stderr_str,
             exit_code=exit_code,
         )
+
+
+class WarningPolicyRemoteShell(RemoteShell):
+    """RemoteShell that accepts host keys missing from known_hosts and logs a warning.
+
+    For hosts whose key cannot be in the local known_hosts, such as an AMC behind a BMC, or
+    a BMC whose target sets allow_unknown_host_keys.
+    """
+
+    host_key_policy = paramiko.WarningPolicy

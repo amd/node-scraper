@@ -82,6 +82,14 @@ class DmesgAnalyzer(RegexAnalyzer[DmesgData, DmesgAnalyzerArgs]):
             event_category=EventCategory.SW_DRIVER,
         ),
         ErrorRegex(
+            regex=re.compile(
+                r"INFO:\s+task \S+:\d+ blocked for more than \d+ seconds",
+                re.IGNORECASE,
+            ),
+            message="Hung task detected",
+            event_category=EventCategory.OS,
+        ),
+        ErrorRegex(
             regex=re.compile(r"sq_intr"),
             message="SQ Interrupt",
             event_category=EventCategory.SW_DRIVER,
@@ -94,6 +102,11 @@ class DmesgAnalyzer(RegexAnalyzer[DmesgData, DmesgAnalyzerArgs]):
         ErrorRegex(
             regex=re.compile(r"\[amdgpu\]\] \*ERROR\* hw_init of IP block.*"),
             message="Failed to load driver. IP hardware init error.",
+            event_category=EventCategory.SW_DRIVER,
+        ),
+        ErrorRegex(
+            regex=re.compile(r"amdgpu.*MES\(\d+,\s*\d+\) failed to respond to msg=\w+"),
+            message="MES failed to respond",
             event_category=EventCategory.SW_DRIVER,
         ),
         ErrorRegex(

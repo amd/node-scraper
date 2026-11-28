@@ -34,6 +34,24 @@ from .regex_search_analyzer import RegexSearchAnalyzer
 from .regex_search_data import RegexSearchData
 
 
+def _analysis_requested(
+    analysis_args: Optional[Union[RegexSearchAnalyzerArgs, dict]],
+) -> bool:
+    """Return True when the caller asked for a pattern search or the garbled-text check.
+
+    Args:
+        analysis_args: Analyzer model, a raw dict, or None.
+
+    Returns:
+        True when error_regex is non-empty or check_garbled is true.
+    """
+    if isinstance(analysis_args, RegexSearchAnalyzerArgs):
+        return bool(analysis_args.error_regex) or analysis_args.check_garbled
+    if isinstance(analysis_args, dict):
+        return bool(analysis_args.get("error_regex")) or bool(analysis_args.get("check_garbled"))
+    return False
+
+
 class RegexSearchPlugin(InBandDataPlugin[RegexSearchData, CollectorArgs, RegexSearchAnalyzerArgs]):
     """Analyzer-only plugin: search user regexes against a file or directory (--data)."""
 
@@ -48,6 +66,8 @@ class RegexSearchPlugin(InBandDataPlugin[RegexSearchData, CollectorArgs, RegexSe
 
     DOCUMENTATION_ANALYSIS_ITEMS: tuple[str, ...] = (
         "Runs RegexSearchAnalyzer: user-defined patterns via analysis_args.error_regex (same shape as Dmesg).",
+        "Set requires_host_down on a pattern to search it only when host_alive is false.",
+        "check_garbled reports NUL or replacement-character text when host_alive is false.",
         "Emits regex match events with optional per-file source in the description when scanning directories.",
     )
 
@@ -57,16 +77,17 @@ class RegexSearchPlugin(InBandDataPlugin[RegexSearchData, CollectorArgs, RegexSe
         analysis_args: Optional[Union[RegexSearchAnalyzerArgs, dict]] = None,
         data: Optional[Union[str, dict, RegexSearchData]] = None,
     ) -> TaskResult:
-        if analysis_args is None:
-            missing_error_regex = True
-        elif isinstance(analysis_args, RegexSearchAnalyzerArgs):
-            missing_error_regex = not bool(analysis_args.error_regex)
-        elif isinstance(analysis_args, dict):
-            er = analysis_args.get("error_regex")
-            missing_error_regex = er is None or er == []
-        else:
-            missing_error_regex = True
-        if missing_error_regex:
+        """Run the regex search, warning when no pattern or garbled check was requested.
+
+        Args:
+            max_event_priority_level: Highest event priority the analyzer may record.
+            analysis_args: Patterns, host_alive, and the optional garbled-text check.
+            data: File or directory path, a dict, or loaded RegexSearchData.
+
+        Returns:
+            Analyzer task result.
+        """
+        if not _analysis_requested(analysis_args):
             self.logger.warning(
                 "RegexSearchPlugin: analysis args need to be provided for the analyzer to run "
                 "(e.g. --error-regex for each pattern)."

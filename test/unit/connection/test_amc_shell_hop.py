@@ -23,13 +23,15 @@
 # SOFTWARE.
 #
 ###############################################################################
+import base64
 import re
+from typing import Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import SecretStr
 
-from nodescraper.connection.inband.inband import CommandArtifact
+from nodescraper.connection.inband.inband import BinaryFileArtifact, CommandArtifact
 from nodescraper.connection.inband.inbandremote import SSHConnectionError
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
 from nodescraper.connection.oob_ssh.amc_manager import AmcInBandConnectionManager
@@ -40,8 +42,12 @@ from nodescraper.connection.oob_ssh.amc_shell_hop import (
     open_amc_shell_hop,
 )
 from nodescraper.connection.oob_ssh.bmc_relay import ChannelMode
-from nodescraper.enums import ExecutionStatus, SystemLocation
-from nodescraper.models import SystemInfo
+from nodescraper.enums import ExecutionStatus, OSFamily, SystemLocation
+from nodescraper.models import SystemInfo, TaskResult
+from nodescraper.plugins.ooband.bmc_archive import (
+    BmcArchiveCollector,
+    PathSpec,
+)
 from nodescraper.plugins.ooband.bmc_journalctl.bmc_journalctl_plugin import (
     AmcJournalctlPlugin,
 )
@@ -186,6 +192,119 @@ def test_shell_hop_reads_a_file():
 
     assert artifact.contents_str() == "payload"
     assert "cat " in channel.sent[-1]
+
+
+class _OdFallbackChannel(ScriptedChannel):
+    """Mimics an AMC with no base64 and a BusyBox od that only accepts -b and -v."""
+
+    def __init__(self, payload: bytes, od_output: Optional[str] = None) -> None:
+        super().__init__()
+        self.payload = payload
+        self.od_output = od_output
+
+    def send(self, data: str) -> None:
+        if "base64" in data:
+            self.output = "-sh: base64: command not found"
+            self.exit_code = 127
+        elif "od -An" in data or "-tx1" in data:
+            self.output = "od: invalid option -- 'A'\nBusyBox v1.37.0 () multi-call binary."
+            self.exit_code = 1
+        elif "od -b -v" in data:
+            lines = []
+            for index in range(0, len(self.payload), 16):
+                chunk = self.payload[index : index + 16]
+                octal = " ".join(f"{byte:03o}" for byte in chunk)
+                lines.append(f"{index:07o} {octal}")
+            lines.append(f"{len(self.payload):07o}")
+            self.output = self.od_output if self.od_output is not None else "\n".join(lines)
+            self.exit_code = 0
+        super().send(data)
+
+
+def test_shell_hop_reads_binary_archive_bytes():
+    payload = b"\x1f\x8b\x08\x00gzip-bytes\xff\xfe"
+    wrapped = base64.b64encode(payload).decode("ascii")
+    wrapped = "\n".join(wrapped[index : index + 4] for index in range(0, len(wrapped), 4))
+    channel = ScriptedChannel(output=wrapped)
+    connection = ShellHopConnection(channel)
+
+    artifact = connection.read_file("/tmp/archive.tar.gz", encoding=None, strip=False)
+
+    assert isinstance(artifact, BinaryFileArtifact)
+    assert artifact.contents == payload
+    assert "base64 < /tmp/archive.tar.gz" in channel.sent[-1]
+
+
+def test_shell_hop_reads_binary_with_od_when_base64_is_missing():
+    payload = bytes(range(256)) + b"\x1f\x8b\x08\x00gzip-bytes\xff\xfe"
+    channel = _OdFallbackChannel(payload)
+    connection = ShellHopConnection(channel)
+
+    artifact = connection.read_file("/tmp/archive.tar.gz", encoding=None, strip=False)
+
+    assert isinstance(artifact, BinaryFileArtifact)
+    assert artifact.contents == payload
+    assert any("base64 < /tmp/archive.tar.gz" in sent for sent in channel.sent)
+    assert any("od -b -v < /tmp/archive.tar.gz" in sent for sent in channel.sent)
+    assert not any("od -An" in sent for sent in channel.sent)
+
+
+def test_shell_hop_od_fallback_rejects_a_corrupt_dump():
+    channel = _OdFallbackChannel(b"", od_output="0000000 777")
+
+    with pytest.raises(OSError):
+        ShellHopConnection(channel).read_file("/tmp/archive.tar.gz", encoding=None, strip=False)
+
+
+def test_archive_collector_reads_gzip_through_shell_hop(monkeypatch):
+    payload = b"\x1f\x8b\x08\x00from-shell-hop"
+    channel = ScriptedChannel(output=base64.b64encode(payload).decode("ascii"))
+    monkeypatch.setattr(
+        "nodescraper.base.inbandcollectortask.InBandDataCollector.__init__",
+        lambda self, *args, **kwargs: None,
+    )
+    archive_collector = BmcArchiveCollector(
+        system_info=SystemInfo(
+            hostname="bmc",
+            location=SystemLocation.REMOTE,
+            os_family=OSFamily.LINUX,
+        ),
+        connection=None,
+    )
+    archive_collector.connection = ShellHopConnection(channel)
+    archive_collector.parent = None
+    archive_collector.task_result_hooks = []
+    archive_collector.result = TaskResult(task=BmcArchiveCollector.__name__, parent=None)
+    archive_collector.result.status = ExecutionStatus.OK
+    archive_collector.result.message = ""
+    archive_collector.logger = MagicMock()
+    archive_collector._run_sut_cmd = MagicMock(
+        side_effect=[
+            CommandArtifact(command="test -e", stdout="", stderr="", exit_code=0),
+            CommandArtifact(
+                command="tar cf - --ignore-failed-read /dev/null",
+                stdout="",
+                stderr="",
+                exit_code=0,
+            ),
+            CommandArtifact(command="tar", stdout="", stderr="", exit_code=0),
+            CommandArtifact(command="rm -f", stdout="", stderr="", exit_code=0),
+        ]
+    )
+    archive_collector._log_event = MagicMock()
+
+    result, archive = archive_collector._collect_path(
+        PathSpec(name="archive_alpha", path="/data/example_a"),
+        default_sudo=False,
+        default_timeout=600,
+        default_skip_if_missing=False,
+        default_ignore_failed_read=True,
+    )
+
+    assert result.success is True
+    assert result.size_bytes == len(payload)
+    assert archive is not None
+    assert archive.contents == payload
 
 
 def test_shell_hop_read_file_can_keep_surrounding_whitespace():
