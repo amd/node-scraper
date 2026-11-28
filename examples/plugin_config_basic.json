@@ -1,0 +1,16 @@
+{
+  "global_args": {},
+  "plugins": {
+    "BiosPlugin": {
+      "analysis_args": {
+        "exp_bios_version": "TestBios123"
+      }
+    },
+    "RocmPlugin": {
+      "analysis_args": {
+        "exp_rocm": "TestRocm123"
+      }
+    }
+  },
+  "result_collators": {}
+}

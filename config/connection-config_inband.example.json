@@ -1,8 +1,0 @@
-{
-  "InBandConnectionManager": {
-    "hostname": "host.example.com",
-    "port": 22,
-    "username": "admin",
-    "password": "placeholder"
-  }
-}

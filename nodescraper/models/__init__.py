@@ -27,7 +27,7 @@ from .analyzerargs import AnalyzerArgs
 from .collectorargs import CollectorArgs
 from .datamodel import DataModel, FileModel, TDataModel
 from .datapluginresult import DataPluginResult
-from .event import Event
+from .event import Event, bounded_description
 from .pluginconfig import PluginConfig
 from .pluginresult import PluginResult
 from .postactioncondition import PostActionCondition
@@ -37,7 +37,7 @@ from .priority_override import (
     PriorityOverrideRule,
     apply_priority_override_rules,
 )
-from .systeminfo import SystemInfo
+from .systeminfo import SystemInfo, tray_gpu_count
 from .taskresult import TaskResult
 from .timerangeargs import TimeRangeAnalysisArgs
 
@@ -49,7 +49,9 @@ __all__ = [
     "TDataModel",
     "TaskResult",
     "Event",
+    "bounded_description",
     "SystemInfo",
+    "tray_gpu_count",
     "PluginResult",
     "DataPluginResult",
     "PluginConfig",

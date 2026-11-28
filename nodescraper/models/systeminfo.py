@@ -31,6 +31,34 @@ from pydantic import BaseModel, Field
 
 from nodescraper.enums import OSFamily, SystemLocation
 
+MI3XX_TRAY_GPU_COUNT = 8
+MI4XX_TRAY_GPU_COUNT = 4
+
+TRAY_GPU_COUNT_BY_SKU: dict[str, int] = {
+    "MI300X": MI3XX_TRAY_GPU_COUNT,
+    "MI308": MI3XX_TRAY_GPU_COUNT,
+    "MI325": MI3XX_TRAY_GPU_COUNT,
+    "MI350": MI3XX_TRAY_GPU_COUNT,
+    "MI350_AID": MI3XX_TRAY_GPU_COUNT,
+    "MI355": MI3XX_TRAY_GPU_COUNT,
+    "MI450": MI4XX_TRAY_GPU_COUNT,
+    "MI455": MI4XX_TRAY_GPU_COUNT,
+}
+
+
+def tray_gpu_count(sku: Optional[str]) -> Optional[int]:
+    """Return the GPU count for a tray SKU name.
+
+    Args:
+        sku (Optional[str]): SKU name such as MI300X or MI450.
+
+    Returns:
+        Optional[int]: GPU count for the tray, or None if the SKU is not listed.
+    """
+    if sku is None:
+        return None
+    return TRAY_GPU_COUNT_BY_SKU.get(sku)
+
 
 class SystemInfo(BaseModel):
     """System object used to store data about System"""

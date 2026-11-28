@@ -79,6 +79,13 @@ class RedfishConnectionParams(BaseModel):
         default=DEFAULT_REDFISH_API_ROOT,
         description="Redfish API path (e.g. 'redfish/v1'). Override for a different API version.",
     )
+    allow_unknown_hosts: bool = Field(
+        default=False,
+        description=(
+            "For BMC shell plugins that SSH to this host: accept SSH host keys not present in "
+            "known_hosts (logs a warning instead of failing). Not used by Redfish HTTP requests."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate_target_config(self) -> "RedfishConnectionParams":
@@ -127,4 +134,5 @@ def redfish_params_to_ssh(
         password=params.password,
         port=ssh_port,
         key_filename=key_filename,
+        allow_unknown_hosts=params.allow_unknown_hosts,
     )

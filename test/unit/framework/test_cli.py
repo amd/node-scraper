@@ -75,6 +75,33 @@ def test_json_arg(framework_fixtures_path):
         json_arg(os.path.join(framework_fixtures_path, "invalid.json"))
 
 
+def test_json_arg_reports_the_invalid_location(tmp_path):
+    config = tmp_path / "plugin_config.json"
+    config.write_text('{\n  "check_fabric": truw\n}\n', encoding="utf-8")
+
+    with pytest.raises(argparse.ArgumentTypeError) as exc_info:
+        json_arg(str(config))
+
+    message = str(exc_info.value)
+    assert "line 2" in message
+    assert "column" in message
+    assert "truw" not in message
+    assert "check_fabric" not in message
+
+
+def test_json_arg_omits_credential_lines(tmp_path):
+    config = tmp_path / "connection.json"
+    config.write_text('{"username": "user", "password": "s3cret",}\n', encoding="utf-8")
+
+    with pytest.raises(argparse.ArgumentTypeError) as exc_info:
+        json_arg(str(config))
+
+    message = str(exc_info.value)
+    assert "s3cret" not in message
+    assert "line 1" in message
+    assert "column" in message
+
+
 def test_model_arg(framework_fixtures_path):
     class TestArg(BaseModel):
         test: int

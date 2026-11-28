@@ -378,7 +378,7 @@ def test_collect_invalid_sub_version_format(collector):
 
 
 def test_collect_rocm_sub_versions(collector):
-    """Test collection of ROCm version and multiple sub-versions (error-scraper test_run_new_version)."""
+    """Test collection of a ROCm version and its sub-versions."""
     collector._run_sut_cmd = MagicMock(
         side_effect=[
             MagicMock(exit_code=0, stdout=ROCM_6_4_SUB_VERSIONS_STDOUT),

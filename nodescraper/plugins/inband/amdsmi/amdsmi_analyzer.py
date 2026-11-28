@@ -1478,7 +1478,7 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                 data.xgmi_metric, expected_xgmi_speed=args.expected_xgmi_speed
             )
 
-        if data.fabric:
+        if data.fabric and args.check_fabric:
             self.check_fabric(
                 data.fabric,
                 expected_accel_state=args.expected_accel_state,

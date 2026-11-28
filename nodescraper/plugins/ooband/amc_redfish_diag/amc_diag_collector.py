@@ -23,6 +23,7 @@
 # SOFTWARE.
 #
 ###############################################################################
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -106,8 +107,10 @@ class AmcRedfishDiagCollector(
                 "(AmcRedfishDiagPlugin) Diagnostic archives will be written to: %s",
                 output_dir,
             )
+            temp_dir_obj = None
         else:
-            output_dir = None
+            temp_dir_obj = tempfile.TemporaryDirectory(prefix="ns_diag_")
+            output_dir = Path(temp_dir_obj.name)
 
         results: dict[str, OemDiagTypeResult] = {}
         successful_log_services: list[str] = []
@@ -124,7 +127,7 @@ class AmcRedfishDiagCollector(
                 )
                 results[key] = OemDiagTypeResult(success=False, error=missing_err, metadata=None)
                 continue
-            _log_bytes, metadata, collect_err = collect_oem_diagnostic_data(
+            log_bytes, metadata, collect_err = collect_oem_diagnostic_data(
                 self.connection,
                 log_service_path=log_service,
                 oem_diagnostic_type=spec.oem_data_type or None,
@@ -143,7 +146,15 @@ class AmcRedfishDiagCollector(
                 )
                 results[key] = OemDiagTypeResult(success=False, error=collect_err, metadata=None)
             else:
-                results[key] = OemDiagTypeResult(success=True, error=None, metadata=metadata)
+                file_stem = spec.oem_data_type or spec.diagnostic_data_type
+                saved_path = (
+                    str(output_dir / f"{file_stem}.tar.xz")
+                    if output_dir and log_bytes is not None
+                    else None
+                )
+                results[key] = OemDiagTypeResult(
+                    success=True, error=None, metadata=metadata, archive_path=saved_path
+                )
                 if log_service not in successful_log_services:
                     successful_log_services.append(log_service)
 
@@ -170,7 +181,10 @@ class AmcRedfishDiagCollector(
                 self.system_interaction_level.name,
             )
 
-        return self.result, RedfishOemDiagDataModel(results=results)
+        data = RedfishOemDiagDataModel(results=results)
+        if temp_dir_obj is not None:
+            object.__setattr__(data, "_temp_dir", temp_dir_obj)
+        return self.result, data
 
     def _clear_log_stores(self, log_service_paths: list[str]) -> None:
         """Clear only the log services whose collection succeeded.

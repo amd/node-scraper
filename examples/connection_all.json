@@ -1,0 +1,90 @@
+{
+  "InBandConnectionManager": {
+    "hostname": "remote-host.example.com",
+    "port": 22,
+    "username": "myuser",
+    "key_filename": "/path/to/private/key"
+  },
+  "RedfishConnectionManager": {
+    "host": "bmc-node-a.example.com",
+    "username": "admin",
+    "password": "placeholder",
+    "use_https": true,
+    "verify_ssl": false,
+    "max_workers": 2,
+    "targets": [
+      {
+        "target_key": "node-a",
+        "host": "bmc-node-a.example.com",
+        "username": "admin",
+        "password": "placeholder",
+        "use_https": true,
+        "verify_ssl": false,
+        "timeout_seconds": 30
+      },
+      {
+        "target_key": "node-b",
+        "host": "bmc-node-b.example.com",
+        "username": "admin",
+        "password": "placeholder",
+        "use_https": true,
+        "verify_ssl": false,
+        "timeout_seconds": 30
+      }
+    ]
+  },
+  "RedfishSshProxyConnectionManager": {
+    "max_workers": 2,
+    "targets": [
+      {
+        "target_key": "node-a",
+        "host": "192.168.31.1",
+        "port": 80,
+        "use_https": false,
+        "ssh": {
+          "hostname": "bmc-node-a.example.com",
+          "port": 22,
+          "username": "admin",
+          "password": "placeholder"
+        }
+      },
+      {
+        "target_key": "node-b",
+        "host": "192.168.31.1",
+        "port": 80,
+        "use_https": false,
+        "ssh": {
+          "hostname": "bmc-node-b.example.com",
+          "port": 22,
+          "username": "admin",
+          "password": "placeholder"
+        }
+      }
+    ]
+  },
+  "AmcInBandConnectionManager": {
+    "bmc_ssh": {
+      "hostname": "bmc-node-a.example.com",
+      "port": 22,
+      "username": "admin",
+      "password": "placeholder"
+    },
+    "amc_host": "192.168.31.1",
+    "amc_port": 22,
+    "amc_username": "admin",
+    "amc_password": "placeholder",
+    "channel_mode": "auto",
+    "channel_timeout": 15
+  },
+  "OobRestConnectionManager": {
+    "host": "controller.example.com",
+    "username": "admin",
+    "password": "placeholder",
+    "use_https": true,
+    "verify_ssl": false,
+    "login_path": "/v1/login",
+    "login_payload_extra": {
+      "tenant": "default"
+    }
+  }
+}

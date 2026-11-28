@@ -373,7 +373,29 @@ def test_collect_data_uses_args_model(collector):
         PcieCollectorArgs(upstream_steps_to_collect=None, collect_all_devices=True)
     )
 
-    collector._get_pcie_data.assert_called_once_with(None, None, None, collect_all_devices=True)
+    collector._get_pcie_data.assert_called_once_with(
+        None, None, None, collect_all_devices=True, collect_extended_config=False
+    )
+
+
+def test_show_lspci_hex_uses_short_dump_by_default(collector):
+    """Default collection reads 64 bytes with lspci -x and never runs the hanging -xxxx read."""
+    collector._run_os_cmd = MagicMock(return_value="")
+
+    collector.show_lspci_hex(bdf="0001:04:00.0", sudo=True)
+    collector.show_lspci_hex(sudo=True)
+
+    issued = [call.args[0] for call in collector._run_os_cmd.call_args_list]
+    assert issued == ["lspci -x -s 0001:04:00.0", "lspci -x"]
+
+
+def test_show_lspci_hex_uses_extended_dump_when_opted_in(collector):
+    """collect_extended_config=True with sudo runs lspci -xxxx."""
+    collector._run_os_cmd = MagicMock(return_value="")
+
+    collector.show_lspci_hex(bdf="0001:04:00.0", sudo=True, extended=True)
+
+    collector._run_os_cmd.assert_called_once_with("lspci -xxxx -s 0001:04:00.0", sudo=True)
 
 
 def test_collect_data_accepts_dict_args(collector):
@@ -382,7 +404,25 @@ def test_collect_data_accepts_dict_args(collector):
 
     collector.collect_data({"upstream_steps_to_collect": 2, "collect_all_devices": True})
 
-    collector._get_pcie_data.assert_called_once_with(2, None, None, collect_all_devices=True)
+    collector._get_pcie_data.assert_called_once_with(
+        2, None, None, collect_all_devices=True, collect_extended_config=False
+    )
+
+
+def test_collect_pcitool_tree_saves_artifact(collector):
+    """A successful pcitool -t run is stored and a missing tool is not."""
+    collector._get_pcie_data = MagicMock(return_value=None)
+    tree = "-+-[0000:00]-+-00.0\n"
+    collector._run_sut_cmd = MagicMock(
+        return_value=MagicMock(exit_code=0, stdout=tree, stderr="", command="pcitool -t")
+    )
+
+    result, data = collector.collect_data()
+
+    assert data is None
+    assert result.artifacts[-1].filename == "pcitool_tree.txt"
+    assert result.artifacts[-1].contents == tree
+    collector._run_sut_cmd.assert_called_once_with("pcitool -t", sudo=True)
 
 
 def test_collect_data_defaults_to_amd_only(collector):
@@ -391,7 +431,9 @@ def test_collect_data_defaults_to_amd_only(collector):
 
     collector.collect_data()
 
-    collector._get_pcie_data.assert_called_once_with(None, None, None, collect_all_devices=False)
+    collector._get_pcie_data.assert_called_once_with(
+        None, None, None, collect_all_devices=False, collect_extended_config=False
+    )
 
 
 # --- ESXi -------------------------------------------------------------------
@@ -509,7 +551,7 @@ def test_collect_data_threads_devid_from_args(collector):
     args = PcieCollectorArgs(devid_ep=0x75A3, devid_ep_vf=0x75B3)
     collector.collect_data(args)
     collector._get_pcie_data.assert_called_once_with(
-        None, 0x75A3, 0x75B3, collect_all_devices=False
+        None, 0x75A3, 0x75B3, collect_all_devices=False, collect_extended_config=False
     )
 
 

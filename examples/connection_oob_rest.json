@@ -1,0 +1,15 @@
+{
+  "OobRestConnectionManager": {
+    "host": "controller.example.com",
+    "port": 443,
+    "username": "admin",
+    "password": "placeholder",
+    "use_https": true,
+    "verify_ssl": false,
+    "timeout_seconds": 30,
+    "login_path": "/v1/login",
+    "login_payload_extra": {
+      "tenant": "default"
+    }
+  }
+}

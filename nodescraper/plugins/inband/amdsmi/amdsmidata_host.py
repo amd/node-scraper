@@ -25,6 +25,7 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     EccData,
     EccState,
     ValueUnit,
+    gpu_architecture,
 )
 
 
@@ -100,6 +101,15 @@ class HostDriverStaticAsic(BaseModel):
     # Host driver amd-smi does not report target_graphics_version; keep optional
     # so AmdSmiAnalyzer.static_consistancy_check can read it uniformly.
     target_graphics_version: Optional[str] = None
+
+    @computed_field
+    def architecture(self) -> Optional[str]:
+        """GPU architecture generation derived from the gfx id.
+
+        Returns:
+            The architecture label, or None when the gfx id is missing or unknown.
+        """
+        return gpu_architecture(self.target_graphics_version)
 
 
 class HostDriverStaticIfwi(BaseModel):

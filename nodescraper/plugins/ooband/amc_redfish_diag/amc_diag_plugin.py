@@ -32,7 +32,9 @@ from nodescraper.plugins.ooband.redfish_oem_diag.oem_diag_data import (
     RedfishOemDiagDataModel,
 )
 
+from .amc_diag_analyzer import AmcDiagAnalyzer
 from .amc_diag_collector import AmcRedfishDiagCollector
+from .analyzer_args import AmcDiagAnalyzerArgs
 from .collector_args import AmcRedfishDiagCollectorArgs
 
 
@@ -42,20 +44,22 @@ class AmcRedfishDiagPlugin(
         RedfishSshProxyConnectionParams,
         RedfishOemDiagDataModel,
         AmcRedfishDiagCollectorArgs,
-        None,
+        AmcDiagAnalyzerArgs,
     ]
 ):
     """AMC CollectDiagnosticData over SSH-proxy Redfish for manager and system diagnostic bundles.
 
-    Collection only, there is no analyzer. Each failed collection logs a WARNING event and the
-    collector reports ERROR when no collection succeeded, OK when at least one succeeded.
+    Collects Managers Manager dump and Systems OEM AllLogs by default. The analyzer
+    extracts tarball contents in-memory and scans dmesg and journal files for kernel
+    errors, amdgpu faults, APML failures, I2C errors, and FATAL/ASSERT patterns.
 
     Configure RedfishSshProxyConnectionManager: ssh to the BMC, host/port of the AMC Redfish
-    URL reachable from that BMC. A targets list collects once per BMC. collection_args selects
-    Managers Manager dump and Systems OEM AllLogs.
+    URL reachable from that BMC. A targets list collects once per BMC.
     """
 
     CONNECTION_TYPE = RedfishSshProxyConnectionManager
     DATA_MODEL = RedfishOemDiagDataModel
     COLLECTOR = AmcRedfishDiagCollector
     COLLECTOR_ARGS = AmcRedfishDiagCollectorArgs
+    ANALYZER = AmcDiagAnalyzer
+    ANALYZER_ARGS = AmcDiagAnalyzerArgs

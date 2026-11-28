@@ -46,6 +46,7 @@ from nodescraper.cli.helper import (
     generate_reference_config_from_logs,
     generate_summary,
     get_plugin_configs,
+    validate_plugin_config_types,
 )
 from nodescraper.configregistry import ConfigRegistry
 from nodescraper.enums import ExecutionStatus, SystemInteractionLevel
@@ -54,6 +55,8 @@ from nodescraper.models.datapluginresult import DataPluginResult
 from nodescraper.models.pluginresult import PluginResult
 from nodescraper.pluginexecutor import PluginExecutor
 from nodescraper.pluginregistry import PluginRegistry
+from nodescraper.plugins.inband.amdsmi.amdsmi_plugin import AmdSmiPlugin
+from nodescraper.plugins.inband.journal.journal_plugin import JournalPlugin
 
 
 def test_generate_reference_config(plugin_registry):
@@ -373,3 +376,66 @@ def test_dump_to_csv_does_not_log_success_when_write_fails(tmp_path: Path):
 
     mock_logger.error.assert_called_once()
     mock_logger.info.assert_not_called()
+
+
+def _plugin_registry():
+    return SimpleNamespace(plugins={"JournalPlugin": JournalPlugin, "AmdSmiPlugin": AmdSmiPlugin})
+
+
+def test_validate_plugin_config_types_accepts_matching_values():
+    validate_plugin_config_types(
+        [
+            PluginConfig(
+                plugins={
+                    "JournalPlugin": {"collection_args": {"boot": [0, -1]}},
+                    "AmdSmiPlugin": {"analysis_args": {"check_fabric": False}},
+                }
+            )
+        ],
+        _plugin_registry(),
+    )
+
+
+def test_validate_plugin_config_types_reports_wrong_types():
+    with pytest.raises(argparse.ArgumentTypeError) as exc_info:
+        validate_plugin_config_types(
+            [
+                PluginConfig(
+                    global_args={"analysis_args": {"check_fabric": "pod"}},
+                    plugins={
+                        "JournalPlugin": {"collection_args": {"boot": "current"}},
+                        "AmdSmiPlugin": {},
+                        "MissingPlugin": {},
+                    },
+                )
+            ],
+            _plugin_registry(),
+        )
+
+    message = str(exc_info.value)
+    assert "JournalPlugin" in message
+    assert "boot" in message
+    assert "AmdSmiPlugin" in message
+    assert "check_fabric" in message
+    assert "MissingPlugin" in message
+
+
+def test_validate_plugin_config_types_rejects_non_object_args():
+    with pytest.raises(argparse.ArgumentTypeError, match="must be an object"):
+        validate_plugin_config_types(
+            [PluginConfig(plugins={"JournalPlugin": {"collection_args": "boot"}})],
+            _plugin_registry(),
+        )
+
+
+def test_validate_plugin_config_types_allows_null_plugin_args():
+    validate_plugin_config_types(
+        [
+            PluginConfig(
+                plugins={
+                    "JournalPlugin": {"collection_args": None, "analysis_args": None},
+                }
+            )
+        ],
+        _plugin_registry(),
+    )

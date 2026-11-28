@@ -41,3 +41,7 @@ class SSHConnectionParams(BaseModel):
     pkey: Optional[PKey] = None
     key_filename: Optional[str] = None
     port: Annotated[int, Field(strict=True, gt=0, le=65535)] = 22
+    allow_unknown_hosts: bool = Field(
+        default=False,
+        description="Accept SSH host keys not present in known_hosts (logs a warning instead of failing).",
+    )

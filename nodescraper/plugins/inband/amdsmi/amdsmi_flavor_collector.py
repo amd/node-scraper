@@ -329,7 +329,7 @@ class AmdSmiFlavorCollector(AmdSmiCollector):
             is_data_row = len(columns) >= len(self._PARTITION_COLUMNS) and columns[0].isdigit()
             if not is_data_row:
                 break
-            partition: dict[str, object] = dict(zip(self._PARTITION_COLUMNS, columns))
+            partition: dict[str, object] = dict(zip(self._PARTITION_COLUMNS, columns, strict=False))
             partition["gpu_id"] = int(str(partition["gpu_id"]))
             current_partitions.append(partition)
         if not current_partitions:

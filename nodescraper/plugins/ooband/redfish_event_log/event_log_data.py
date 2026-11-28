@@ -45,7 +45,7 @@ def parse_created(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
     text = value.strip()
-    # Python 3.9's fromisoformat does not accept the "Z" suffix.
+    # datetime.fromisoformat does not accept a trailing Z until Python 3.11.
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:

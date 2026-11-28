@@ -74,7 +74,7 @@ class TypeUtils:
             if class_org is None:
                 continue
             args = get_args(gen_base)
-            generic_map = dict(zip(class_org.__parameters__, args))
+            generic_map = dict(zip(class_org.__parameters__, args, strict=False))
             break
 
         return generic_map

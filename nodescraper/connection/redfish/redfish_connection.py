@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import json
 import socket
+from functools import partial
 from typing import Any, Callable, ClassVar, Optional, Protocol, TypeVar, Union
-from urllib.parse import urljoin, urlparse
+from urllib.parse import ParseResult, urljoin, urlparse
 
 import requests
 import urllib3  # type: ignore[import-untyped]
@@ -39,6 +40,12 @@ from .redfish_constants import RF_MEMBERS, RF_MEMBERS_COUNT, RF_MEMBERS_NEXT_LIN
 from .redfish_path import RedfishPath
 
 DEFAULT_REDFISH_API_ROOT = "redfish/v1"
+
+# Status codes that mean the connection itself has a credentials/permission problem, likely to
+# affect every subsequent request, not just this one.
+AUTH_STATUS_CODES: frozenset[int] = frozenset(
+    {requests.codes.unauthorized, requests.codes.forbidden}
+)
 
 _T = TypeVar("_T")
 
@@ -56,6 +63,14 @@ class RedfishGetResult(BaseModel):
     error: Optional[str] = None
     status_code: Optional[int] = None
     log_html: bool = False
+    pages_complete: bool = True
+    """False when run_get_paged stopped before exhausting Members@odata.nextLink (a later page
+    failed, a continuation link pointed off-origin, or max_pages was reached): ``data`` is a
+    truncated partial merge, not the full collection, even though ``success`` is True."""
+    pages_fetched: int = 1
+    """Number of actual GET requests run_get_paged issued to produce this result (1 for a plain
+    run_get or a first-page-only merge). Lets a caller with its own total-request safety cap
+    (e.g. a discovery walk) charge the real request count a paged GET consumed, not just 1."""
 
     def to_html_entry(self) -> dict:
         """Return a dict suitable for HTML command artifact rendering."""
@@ -282,12 +297,53 @@ class RedfishConnection:
         path = str(path)
         session = self._ensure_session()
         url = path if path.startswith("http") else urljoin(self.base_url + "/", path.lstrip("/"))
-        response = self._execute_request(lambda: session.get(url, timeout=self.timeout))
+        response = self._get_with_safe_redirects(session, url)
         if response.status_code != 401 or not self.use_session_auth or not self.password:
             return response
         self._drop_session()
         session = self._ensure_session()
-        return self._execute_request(lambda: session.get(url, timeout=self.timeout))
+        return self._get_with_safe_redirects(session, url)
+
+    _MAX_REDIRECTS: ClassVar[int] = 5
+
+    def _get_with_safe_redirects(self, session: requests.Session, url: str) -> RedfishHttpResponse:
+        """GET url, following only same-origin redirects so session credentials (the X-Auth-Token
+        header or basic-auth on the session) are never sent to a redirect target off the BMC's
+        origin. requests' automatic redirect handling would otherwise resend those credentials
+        to any Location a validated same-origin page returns via a 3xx response.
+        """
+        current_url = url
+        # Use functools.partial (rather than a lambda closing over current_url) so the URL is
+        # bound immediately: a lambda would instead look up current_url when _execute_request
+        # calls it, which is only safe here because that happens synchronously before
+        # current_url is reassigned, but is fragile and flagged by static analysis (ruff B023).
+        response = self._execute_request(
+            partial(session.get, current_url, timeout=self.timeout, allow_redirects=False)
+        )
+        for _ in range(self._MAX_REDIRECTS):
+            if response.status_code not in (301, 302, 303, 307, 308):
+                return response
+            location = response.headers.get("Location")
+            next_url = self._resolve_redirect_target(current_url, location) if location else None
+            if next_url is None:
+                return response
+            current_url = next_url
+            response = self._execute_request(
+                partial(session.get, current_url, timeout=self.timeout, allow_redirects=False)
+            )
+        return response
+
+    def _resolve_redirect_target(self, current_url: str, location: str) -> Optional[str]:
+        """Return the absolute redirect URL, or None if it would leave the BMC's origin."""
+        if not isinstance(location, str) or not location.strip():
+            return None
+        try:
+            target = urlparse(urljoin(current_url, location.strip()))
+        except ValueError:
+            return None
+        if not self._is_same_origin(target):
+            return None
+        return target.geturl()
 
     def post(
         self, path: Union[str, "RedfishPath"], json: Optional[dict[str, Any]] = None
@@ -341,7 +397,13 @@ class RedfishConnection:
         so the caller receives a single merged response body. The Members@odata.nextLink key
         and Members@odata.count are updated to reflect the merged result. If there is no
         Members@odata.nextLink in the first response this behaves identically to run_get.
-        max_pages is a safety cap on the number of pages to fetch (default 200).
+        max_pages is a safety cap on the number of pages to fetch (default 200). A continuation
+        link that resolves off the authenticated origin is never followed; pagination stops
+        there instead. The returned result's pages_complete is False whenever pagination stopped
+        early (origin mismatch, a later page failing, or max_pages being reached) so callers can
+        tell a truncated partial merge from a fully fetched collection. pages_fetched reports the
+        actual number of GET requests this call issued, so a caller enforcing its own
+        total-request budget can charge the real cost of a paged GET instead of a flat 1.
         """
         first = self.run_get(path)
         if not first.success or first.data is None:
@@ -358,13 +420,23 @@ class RedfishConnection:
         last_status_code = first.status_code
 
         while next_link and pages_fetched < max_pages:
-            page_result = self.run_get(next_link)
+            safe_next_link = self._normalize_paged_next_link(next_link)
+            if safe_next_link is None:
+                break
+            page_result = self.run_get(safe_next_link)
+            # Count this continuation attempt immediately, before checking success: a failed
+            # GET still consumed one request against the caller's total-request budget, so a
+            # successful page followed by a failing one must report 2 pages_fetched, not 1.
+            pages_fetched += 1
             last_status_code = page_result.status_code
             if not page_result.success or page_result.data is None:
                 break
             merged_members.extend(page_result.data.get(RF_MEMBERS) or [])
             next_link = page_result.data.get(RF_MEMBERS_NEXT_LINK)
-            pages_fetched += 1
+
+        # next_link is only still truthy here if the loop stopped early (origin mismatch, a
+        # failed page, or max_pages exhausted) rather than running out of pages naturally.
+        pages_complete = not next_link
 
         merged_data[RF_MEMBERS] = merged_members
         merged_data[RF_MEMBERS_COUNT] = len(merged_members)
@@ -374,8 +446,55 @@ class RedfishConnection:
             path=first.path,
             success=True,
             data=merged_data,
+            pages_complete=pages_complete,
+            pages_fetched=pages_fetched,
             status_code=last_status_code,
         )
+
+    def _is_same_origin(self, target: ParseResult) -> bool:
+        """Return True only if target shares scheme, hostname and port with self.base_url.
+
+        Used to decide whether an authenticated request (session cookie/X-Auth-Token/basic
+        auth) is safe to send to target, for both nextLink continuation paths and redirect
+        Location targets.
+        """
+        base = urlparse(self.base_url)
+        if (
+            target.username is not None
+            or target.password is not None
+            or base.scheme.lower() not in ("http", "https")
+            or target.scheme.lower() != base.scheme.lower()
+            or (target.hostname or "").lower() != (base.hostname or "").lower()
+        ):
+            return False
+        default_port = 443 if base.scheme.lower() == "https" else 80
+        return (target.port or default_port) == (base.port or default_port)
+
+    def _normalize_paged_next_link(self, next_link: str) -> Optional[str]:
+        """Return a continuation path only when it cannot redirect requests off-origin."""
+        if not isinstance(next_link, str) or not next_link.strip():
+            return None
+
+        link = next_link.strip()
+        try:
+            parsed = urlparse(link)
+            if not parsed.scheme and not parsed.netloc:
+                stripped_path = link.lstrip("/")
+                normalized = urlparse(stripped_path)
+                if normalized.scheme or normalized.netloc or stripped_path.startswith("http"):
+                    return None
+                return link
+
+            target = urlparse(urljoin(self.base_url + "/", link))
+            if not self._is_same_origin(target):
+                return None
+
+            path = target.path or "/"
+            if path.lstrip("/").startswith("http"):
+                return None
+            return path + (f"?{target.query}" if target.query else "")
+        except ValueError:
+            return None
 
     def copy(self) -> "RedfishConnection":
         """Return a new connection with the same config and its own session (for concurrent use)."""

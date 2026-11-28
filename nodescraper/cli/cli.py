@@ -54,6 +54,7 @@ from nodescraper.cli.helper import (
     parse_describe,
     parse_gen_plugin_config,
     process_args,
+    validate_plugin_config_types,
 )
 from nodescraper.cli.host_cli_embed import (
     apply_host_cli_args_to_parsed_args,
@@ -348,7 +349,7 @@ def build_parser(
     show_redfish_allowable_parser.add_argument(
         "--log-service-path",
         required=True,
-        help="Redfish path to LogService (e.g. redfish/v1/Systems/UBB/LogServices/DiagLogs)",
+        help="Redfish path to LogService (e.g. redfish/v1/Systems/1/LogServices/DiagLogs)",
     )
 
     config_builder_parser.add_argument(
@@ -533,7 +534,7 @@ def main(
         host_cli_args: Optional namespace from an embedding host (e.g. detect-errors) for code that
             calls get_plugin_run_invocation during the plugin queue.
         plugin_run_result_hooks: Optional callbacks invoked with each plugin's :class:`PluginResult`
-            after ``run()`` completes (used by embedded hosts such as error-scraper).
+            after ``run()`` completes. Used by embedded hosts.
     """
     logger: Optional[logging.Logger] = None
     try:
@@ -706,6 +707,8 @@ def main(
                 plugin_config_inst_list[-1].global_args.setdefault("collection_args", {})[
                     "skip_sudo"
                 ] = True
+
+            validate_plugin_config_types(plugin_config_inst_list, plugin_reg)
 
         except Exception as e:
             parser.error(str(e))

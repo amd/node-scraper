@@ -26,16 +26,17 @@
 """RedfishEndpointPlugin run against a host behind a BMC via RedfishSshProxyConnectionManager.
 
 The plugin config names no connection: the executor falls back to the SSH proxy because it is
-the only Redfish connection configured. Only the BMC SSH session and the curl call are faked.
+the only Redfish connection configured. Only the BMC SSH session, the SSH relay tunnel and
+each request are faked.
 """
 import json
-from typing import Any, cast
+from typing import Any, Optional, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from nodescraper.connection.redfish.ssh_proxy_connection import (
-    CurlResponse,
     SshProxyRedfishConnection,
 )
 from nodescraper.enums import ExecutionStatus, OSFamily, SystemLocation
@@ -85,13 +86,21 @@ def _target(hostname: str) -> dict[str, Any]:
     }
 
 
-def _fake_curl(self: SshProxyRedfishConnection, url: str, extra_flags: str = "") -> CurlResponse:
+def _response(status: int, body: Any) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body).encode() if body is not None else b""
+    response.headers["Content-Type"] = "application/json"
+    return response
+
+
+def _fake_send(
+    self: SshProxyRedfishConnection, method: str, url: str, json: Optional[dict] = None
+) -> requests.Response:
     cast(MagicMock, self._shell).urls.append(url)
     path = url[len(BASE) :].rstrip("/") or "/"
     body = CHASSIS.get(path)
-    if body is None:
-        return CurlResponse(404, b"")
-    return CurlResponse(200, json.dumps(body).encode())
+    return _response(404 if body is None else 200, body)
 
 
 def _run(connection_args: dict[str, Any], plugin_args: dict[str, Any]):
@@ -107,7 +116,8 @@ def _run(connection_args: dict[str, Any], plugin_args: dict[str, Any]):
         patch(
             "nodescraper.connection.redfish.ssh_proxy_manager.RemoteShell", side_effect=make_shell
         ),
-        patch.object(SshProxyRedfishConnection, "_curl", autospec=True, side_effect=_fake_curl),
+        patch("nodescraper.connection.redfish.ssh_proxy_manager.SshRelayTunnel"),
+        patch.object(SshProxyRedfishConnection, "_send", autospec=True, side_effect=_fake_send),
     ):
         executor = PluginExecutor(
             plugin_configs=[PluginConfig(plugins={"RedfishEndpointPlugin": plugin_args})],

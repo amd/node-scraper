@@ -27,13 +27,18 @@
 
 import pytest
 
+from nodescraper.enums.eventcategory import EventCategory
+from nodescraper.enums.eventpriority import EventPriority
 from nodescraper.plugins.inband.pcie.analyzer_args import PcieAnalyzerArgs
 from nodescraper.plugins.inband.pcie.pcie_analyzer import PcieAnalyzer
 from nodescraper.plugins.inband.pcie.pcie_data import (
     CapabilityEnum,
+    ECap16Gt,
+    ParityMisMatchStat16GT,
     PcieCfgSpace,
     PcieDataModel,
     PcieExp,
+    RetimerFstPartiyRetimerMismatchStat16gt,
 )
 
 # Detected Parity Error lives at bit 15 of the Type 0 Status Register.
@@ -43,6 +48,9 @@ _OTHER_DEVICE_BDF = "0000:02:00.0"  # e.g. a non-AMD NIC
 
 _ANALYZE_OTHER_DESC = "Analyzing other PCI devices"
 _STATUS_ERR_DESC = "PCI Express Status register errors were detected"
+_LANE_PARITY_DESC = "Lanes have parity errors"
+
+_GPU_BDF = "0000:01:00.0"
 
 
 @pytest.fixture
@@ -476,3 +484,61 @@ def test_amd_gpu_in_other_cfg_space_bucketed_as_gpu(analyzer):
 
     assert buckets["GPU"] == ["0000:01:00.0"]
     assert buckets["NIC"] == []
+
+
+def _lane_parity_events(result):
+    return [event for event in result.events if event.description == _LANE_PARITY_DESC]
+
+
+def _assert_no_error_events(result):
+    errors = [event for event in result.events if event.priority >= EventPriority.ERROR]
+    assert errors == []
+
+
+def test_lane_parity_error_logged_as_warning(analyzer):
+    """Bad lanes in the local 16 GT/s parity mismatch register are a WARNING, not an ERROR."""
+    ecap = ECap16Gt()
+    ecap.parity_mismatch_stat.val = 0b11
+
+    analyzer.instantaneous_par_err_chk({_GPU_BDF: ecap})
+
+    events = _lane_parity_events(analyzer.result)
+    assert len(events) == 1
+    event = events[0]
+    assert event.priority == EventPriority.WARNING
+    assert event.category == EventCategory.IO.value
+    assert event.data["bdf"] == _GPU_BDF
+    assert event.data["reg_name"] == ParityMisMatchStat16GT.__name__
+    assert event.data["number_of_bad_lanes"] == 2
+    _assert_no_error_events(analyzer.result)
+
+
+def test_retimer_lane_parity_error_logged_as_warning(analyzer):
+    """Bad lanes in the first-retimer parity mismatch register are a WARNING, not an ERROR."""
+    ecap = ECap16Gt()
+    ecap.parity_mismatch_stat.val = 0
+    ecap.retimer_fst_parity_mismatch_stat.val = 0b101
+
+    analyzer.instantaneous_par_err_chk({_GPU_BDF: ecap})
+
+    events = _lane_parity_events(analyzer.result)
+    assert len(events) == 1
+    event = events[0]
+    assert event.priority == EventPriority.WARNING
+    assert event.category == EventCategory.IO.value
+    assert event.data["bdf"] == _GPU_BDF
+    assert event.data["reg_name"] == RetimerFstPartiyRetimerMismatchStat16gt.__name__
+    assert event.data["number_of_bad_lanes"] == 2
+    _assert_no_error_events(analyzer.result)
+
+
+def test_no_lane_parity_error_no_event(analyzer):
+    """Clean parity mismatch registers produce no lane parity event."""
+    ecap = ECap16Gt()
+    ecap.parity_mismatch_stat.val = 0
+    ecap.retimer_fst_parity_mismatch_stat.val = 0
+
+    analyzer.instantaneous_par_err_chk({_GPU_BDF: ecap})
+
+    assert _lane_parity_events(analyzer.result) == []
+    assert analyzer.result.events == []

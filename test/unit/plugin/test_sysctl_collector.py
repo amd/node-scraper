@@ -42,25 +42,48 @@ def make_artifact(cmd, exit_code, stdout):
     return SimpleNamespace(command=cmd, exit_code=exit_code, stdout=stdout, stderr="")
 
 
-def test_collect_data_all_fields_success(linux_sysctl_collector):
-    sysctl_fields = SysctlDataModel.model_fields.keys()
-    responses = [
-        make_artifact(f"sysctl -n {f.replace('_', '.', 1)}", 0, "111") for f in sysctl_fields
-    ]
+def _checked_fields():
+    return [name for name in SysctlDataModel.model_fields if name != "settings"]
 
-    linux_sysctl_collector._run_sut_cmd = lambda cmd, seq=responses: seq.pop(0)
+
+def test_collect_data_all_fields_success(linux_sysctl_collector):
+    lines = [f"{name.replace('_', '.', 1)} = 111" for name in _checked_fields()]
+    lines.append("kernel.hostname = testhost")
+    stdout = "\n".join(lines) + "\n"
+
+    linux_sysctl_collector._run_sut_cmd = lambda cmd: make_artifact(cmd, 0, stdout)
 
     result, data = linux_sysctl_collector.collect_data()
 
     assert result.status == ExecutionStatus.OK
     assert isinstance(data, SysctlDataModel)
-    for field in SysctlDataModel.model_fields:
+    for field in _checked_fields():
         assert getattr(data, field) == 111
+    assert data.settings["vm.swappiness"] == "111"
+    assert data.settings["kernel.hostname"] == "testhost"
+    assert result.artifacts[-1].filename == "sysctl_a.txt"
+    assert "kernel.hostname = testhost" in result.artifacts[-1].contents
 
     event = result.events[-1]
     assert event.category == "OS"
     assert event.priority == EventPriority.INFO.value
+    assert "settings" not in event.data
     assert result.message == "SYSCTL data collected"
+
+
+def test_collect_data_falls_back_when_sysctl_a_fails(linux_sysctl_collector):
+    def run(cmd):
+        if cmd == "sysctl -a":
+            return make_artifact(cmd, 1, "")
+        return make_artifact(cmd, 0, "111")
+
+    linux_sysctl_collector._run_sut_cmd = run
+    result, data = linux_sysctl_collector.collect_data()
+
+    assert result.status == ExecutionStatus.OK
+    assert data is not None
+    assert data.vm_swappiness == 111
+    assert data.settings["kernel.numa_balancing"] == "111"
 
 
 def test_collect_data_all_fail(linux_sysctl_collector):

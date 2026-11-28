@@ -40,11 +40,14 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     MetricGpuBoardTemperature,
     MetricPcie,
     MetricPower,
+    StaticAsic,
     StaticClockData,
     StaticFrequencyLevels,
     StaticLimit,
     ValueUnit,
+    gpu_architecture,
 )
+from nodescraper.plugins.inband.amdsmi.amdsmidata_host import HostDriverStaticAsic
 
 DUMMY_STATIC_ASIC: dict[str, Any] = {
     "market_name": "AMD Instinct MI350X",
@@ -781,3 +784,53 @@ def test_data_model_get_fabric():
 def test_data_model_fabric_defaults_to_empty_list():
     """fabric defaults to an empty list when amd-smi fabric is unavailable."""
     assert AmdSmiDataModel().fabric == []
+
+
+@pytest.mark.parametrize(
+    "gfx_id,expected",
+    [
+        ("gfx900", "GCN5.0"),
+        ("gfx906", "GCN5.1"),
+        ("gfx908", "CDNA"),
+        ("gfx90a", "CDNA2"),
+        ("gfx942", "CDNA3"),
+        ("gfx950", "CDNA4"),
+        ("GFX1250", "CDNA5"),
+        ("gfx123", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_gpu_architecture_labels_known_gfx_ids(gfx_id: Optional[str], expected: Optional[str]):
+    """Known gfx ids get a generation label and unknown ids stay unlabeled."""
+    assert gpu_architecture(gfx_id) == expected
+
+
+def test_static_asic_architecture_from_target_graphics_version():
+    """Static ASIC data reports CDNA4 for the gfx950 id already stored by amd-smi."""
+    asic = StaticAsic.model_validate(DUMMY_STATIC_ASIC)
+
+    assert asic.target_graphics_version == "gfx950"
+    assert asic.architecture == "CDNA4"
+    assert asic.device_id == "0x75a0"
+
+
+def test_host_static_asic_architecture_empty_without_gfx_id():
+    """Host-driver static data leaves the architecture empty when no gfx id is reported."""
+    asic = HostDriverStaticAsic.model_validate(
+        {
+            "market_name": "AMD Instinct MI300X",
+            "vendor_id": "0x1002",
+            "vendor_name": "Advanced Micro Devices Inc. [AMD/ATI]",
+            "subvendor_id": "0x1002",
+            "device_id": "0x74a1",
+            "subsystem_id": "0x74a1",
+            "rev_id": "0x00",
+            "asic_serial": "0xDUMMYASIC00000002",
+            "oam_id": 0,
+            "num_of_compute_units": 304,
+        }
+    )
+
+    assert asic.target_graphics_version is None
+    assert asic.architecture is None

@@ -1,0 +1,28 @@
+{
+  "name": "RedfishEndpointPlugin",
+  "desc": "Redfish endpoint: collect URIs and optional checks",
+  "global_args": {},
+  "plugins": {
+    "RedfishEndpointPlugin": {
+      "collection_args": {
+        "uris": [
+          "/redfish/v1/",
+          "/redfish/v1/Systems/1",
+          "/redfish/v1/Chassis/1/Power"
+        ]
+      },
+      "analysis_args": {
+        "checks": {
+          "/redfish/v1/Systems/1": {
+            "PowerState": "On",
+            "Status/Health": { "anyOf": ["OK", "Warning"] }
+          },
+          "/redfish/v1/Chassis/1/Power": {
+            "PowerControl/0/PowerConsumedWatts": { "max": 1000 }
+          }
+        }
+      }
+    }
+  },
+  "result_collators": {}
+}

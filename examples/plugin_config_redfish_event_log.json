@@ -1,0 +1,21 @@
+{
+  "name": "Redfish event log",
+  "desc": "Read a LogService and keep entries by time and MessageId.",
+  "global_args": {},
+  "plugins": {
+    "RedfishEventLogPlugin": {
+      "collection_args": {
+        "log_service_path": "redfish/v1/Systems/1/LogServices/EventLog",
+        "max_entries": 500,
+        "max_pages": 100,
+        "clear_logs_after_collection": false
+      },
+      "analysis_args": {
+        "since": "2026-01-01T00:00:00Z",
+        "message_id_include": ["Event\\.1\\.\\d+\\..*"],
+        "message_id_exclude": [".*Debug.*"]
+      }
+    }
+  },
+  "result_collators": {}
+}

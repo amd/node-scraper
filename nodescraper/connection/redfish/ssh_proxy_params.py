@@ -25,21 +25,30 @@
 ###############################################################################
 from __future__ import annotations
 
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.networks import IPvAnyAddress
 
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
+from nodescraper.connection.oob_ssh.bmc_relay import (
+    DEFAULT_EXEC_RELAY_CMD,
+    validate_exec_relay_cmd,
+)
 
 from .redfish_connection import DEFAULT_REDFISH_API_ROOT
 
+# The only list of SSH-proxy channel modes: the bmc_relay.ChannelMode values plus "curl".
+# SshProxyRedfishConnection derives its valid modes from it; a test keeps it in step with
+# ChannelMode.
+ProxyChannelMode = Literal["direct-tcpip", "exec", "auto", "curl"]
+
 
 class RedfishSshProxyConnectionParams(BaseModel):
-    """Redfish over SSH: curl on the BMC to an AMC address reachable from that host.
+    """Redfish over an SSH tunnel on the BMC to an AMC address reachable from that host.
 
     Single-target mode supplies host and ssh. Multi-target mode supplies targets,
-    and each entry has its own ssh block and AMC host.
+    and each entry has its own ssh block, AMC host and channel_mode.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -70,7 +79,36 @@ class RedfishSshProxyConnectionParams(BaseModel):
     port: Optional[int] = Field(default=80, ge=1, le=65535)
     use_https: bool = Field(
         default=False,
-        description="Use https when curling Redfish from the SSH target.",
+        description="Use https for Redfish requests sent through the SSH tunnel on the BMC.",
+    )
+    channel_mode: ProxyChannelMode = Field(
+        default="direct-tcpip",
+        description=(
+            "How Redfish traffic crosses the BMC. 'direct-tcpip' uses SSH port forwarding, so "
+            "the BMC sshd must allow TCP forwarding. 'exec' runs exec_relay_cmd on the BMC for "
+            "each connection and relays over its stdin/stdout; use it when the BMC denies port "
+            "forwarding (AllowTcpForwarding no). 'auto' tries direct-tcpip and switches to exec "
+            "when the BMC prohibits port forwarding. 'curl' is the legacy method: it runs curl "
+            "on the BMC for each request, so curl must be installed there."
+        ),
+    )
+    exec_relay_cmd: str = Field(
+        default=DEFAULT_EXEC_RELAY_CMD,
+        description=(
+            "Relay command run on the BMC in 'exec' mode and after an 'auto' fallback. Write "
+            "{host} and {port} literally: they are filled in from this entry's host and port, "
+            "so with host 192.0.2.10 and port 80, 'nc {host} {port}' runs 'nc 192.0.2.10 80'. "
+            "The default needs socat on the BMC; use 'nc {host} {port}' on BMCs that have nc "
+            "and no socat."
+        ),
+    )
+    allow_unknown_host_keys: bool = Field(
+        default=False,
+        description=(
+            "Accept BMC SSH host keys that are not in known_hosts (a warning is logged for "
+            "each). Leave it off unless the BMC's key can't be added to known_hosts. Set per "
+            "target, like the other fields."
+        ),
     )
     timeout_seconds: float = Field(default=60.0, gt=0, le=3600)
     api_root: str = Field(
@@ -90,6 +128,19 @@ class RedfishSshProxyConnectionParams(BaseModel):
         if self.host is None or self.ssh is None:
             raise ValueError("Either targets or both host and ssh must be provided.")
         return self
+
+    @field_validator("exec_relay_cmd")
+    @classmethod
+    def _validate_relay_cmd(cls, value: str) -> str:
+        """Require {host} and {port} placeholders in the relay command.
+
+        Args:
+            value: Relay command template.
+
+        Returns:
+            str: The template unchanged.
+        """
+        return validate_exec_relay_cmd(value)
 
     @property
     def is_multi_target(self) -> bool:

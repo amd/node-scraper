@@ -1,0 +1,27 @@
+{
+  "name": "AMC Redfish diagnostic dumps",
+  "desc": "CollectDiagnosticData through the BMC SSH proxy. Empty id lists walk Managers and Systems.",
+  "global_args": {},
+  "plugins": {
+    "AmcRedfishDiagPlugin": {
+      "collection_args": {
+        "manager_ids": [],
+        "system_ids": [],
+        "collections": [
+          {
+            "root": "Managers",
+            "diagnostic_data_type": "Manager"
+          },
+          {
+            "root": "Systems",
+            "diagnostic_data_type": "OEM",
+            "oem_data_type": "AllLogs"
+          }
+        ],
+        "task_timeout_s": 600,
+        "clear_logs_after_collection": false
+      }
+    }
+  },
+  "result_collators": {}
+}

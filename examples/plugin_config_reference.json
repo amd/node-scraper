@@ -1,0 +1,18 @@
+{
+  "global_args": {},
+  "plugins": {
+    "BiosPlugin": {
+      "analysis_args": {
+        "exp_bios_version": ["M17"],
+        "regex_match": false
+      }
+    },
+    "OsPlugin": {
+      "analysis_args": {
+        "exp_os": ["8.10"],
+        "exact_match": true
+      }
+    }
+  },
+  "result_collators": {}
+}

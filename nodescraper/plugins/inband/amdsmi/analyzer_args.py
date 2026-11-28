@@ -135,6 +135,10 @@ class AmdSmiAnalyzerArgs(AnalyzerArgs):
     expected_fabric_type: str = Field(
         default="UALOE", description="Expected amd-smi fabric fabric_type value."
     )
+    check_fabric: bool = Field(
+        default=False,
+        description="Check amd-smi fabric state and pod layout. Set true on pod nodes.",
+    )
     analysis_range_start: Optional[datetime] = Field(
         default=None, description="Start of time range for time-windowed analysis."
     )

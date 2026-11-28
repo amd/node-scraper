@@ -180,6 +180,85 @@ def test_regex_search_plugin_analyzer_only(system_info, logger):
         os.unlink(path)
 
 
+GARBLED = "\x00\ufffd" * 40
+SBIOS_LINE = "[TP:4F] dummy postcode"
+
+
+def test_requires_host_down_matches_only_when_host_is_down(system_info):
+    data = RegexSearchData(content=SBIOS_LINE)
+    analyzer = RegexSearchAnalyzer(system_info=system_info)
+    pattern = {
+        "regex": r"\[TP:([0-9A-Fa-f]{2,})\]",
+        "message": "SBIOS TP postcode",
+        "requires_host_down": True,
+    }
+    down = analyzer.analyze_data(
+        data,
+        RegexSearchAnalyzerArgs(error_regex=[pattern], host_alive=False),
+    )
+    assert down.status == ExecutionStatus.ERROR
+    assert down.events[0].description == "SBIOS TP postcode"
+
+    up = analyzer.analyze_data(
+        data,
+        RegexSearchAnalyzerArgs(error_regex=[pattern], host_alive=True),
+    )
+    assert up.status == ExecutionStatus.OK
+    assert up.events == []
+
+
+def test_requires_host_down_not_evaluated_without_host_alive(system_info):
+    data = RegexSearchData(content=SBIOS_LINE)
+    analyzer = RegexSearchAnalyzer(system_info=system_info)
+    result = analyzer.analyze_data(
+        data,
+        RegexSearchAnalyzerArgs(
+            error_regex=[
+                {
+                    "regex": r"\[TP:([0-9A-Fa-f]{2,})\]",
+                    "message": "SBIOS TP postcode",
+                    "requires_host_down": True,
+                }
+            ]
+        ),
+    )
+    assert result.status == ExecutionStatus.OK
+    assert result.events == []
+    assert result.message == "not evaluated (host_alive not set): SBIOS TP postcode"
+
+
+def test_garbled_text_reported_when_host_is_down(system_info):
+    data = RegexSearchData(content=GARBLED)
+    analyzer = RegexSearchAnalyzer(system_info=system_info)
+    result = analyzer.analyze_data(
+        data,
+        RegexSearchAnalyzerArgs(check_garbled=True, host_alive=False),
+    )
+    assert result.status == ExecutionStatus.ERROR
+    assert result.events[0].data["rule"] == "host-wedged"
+    assert "garbled" in result.events[0].description
+
+
+def test_garbled_text_skipped_when_host_is_up(system_info):
+    data = RegexSearchData(content=GARBLED)
+    analyzer = RegexSearchAnalyzer(system_info=system_info)
+    result = analyzer.analyze_data(
+        data,
+        RegexSearchAnalyzerArgs(check_garbled=True, host_alive=True),
+    )
+    assert result.status == ExecutionStatus.OK
+    assert result.events == []
+
+
+def test_garbled_check_not_evaluated_without_host_alive(system_info):
+    data = RegexSearchData(content=GARBLED)
+    analyzer = RegexSearchAnalyzer(system_info=system_info)
+    result = analyzer.analyze_data(data, RegexSearchAnalyzerArgs(check_garbled=True))
+    assert result.status == ExecutionStatus.OK
+    assert result.events == []
+    assert result.message == "not evaluated (host_alive not set): garbled"
+
+
 def test_regex_search_multi_file_event_paths(system_info):
     with tempfile.TemporaryDirectory() as tmp:
         open(os.path.join(tmp, "clean.log"), "w", encoding="utf-8").write("ok\n")

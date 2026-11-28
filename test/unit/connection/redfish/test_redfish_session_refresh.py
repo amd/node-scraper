@@ -23,6 +23,8 @@
 # SOFTWARE.
 #
 ###############################################################################
+from __future__ import annotations
+
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -30,10 +32,11 @@ import pytest
 from nodescraper.connection.redfish import RedfishConnection, RedfishConnectionError
 
 
-def _response(status_code: int) -> MagicMock:
+def _response(status_code: int, headers: dict | None = None) -> MagicMock:
     response = MagicMock()
     response.status_code = status_code
     response.ok = status_code < 400
+    response.headers = headers or {}
     return response
 
 
@@ -132,3 +135,56 @@ def test_get_response_propagates_failed_relogin(session_conn: RedfishConnection)
     with patch.object(session_conn, "_ensure_session", side_effect=ensure_session):
         with pytest.raises(RedfishConnectionError, match="Session login failed"):
             session_conn.get_response("/redfish/v1/Systems")
+
+
+def test_get_response_disables_automatic_redirects(session_conn: RedfishConnection) -> None:
+    """requests must not auto-follow redirects, or it would resend the X-Auth-Token header
+    to whatever host a 3xx Location points at before this code gets a chance to validate it.
+    """
+    session = MagicMock()
+    session.get.return_value = _response(200)
+
+    with patch.object(session_conn, "_ensure_session", return_value=session):
+        session_conn.get_response("/redfish/v1/Systems")
+
+    session.get.assert_called_once_with(
+        "https://bmc.example/redfish/v1/Systems",
+        timeout=session_conn.timeout,
+        allow_redirects=False,
+    )
+
+
+def test_get_response_follows_same_origin_redirect(session_conn: RedfishConnection) -> None:
+    """A same-origin redirect (e.g. a trailing-slash normalization) is followed transparently."""
+    session = MagicMock()
+    redirect = _response(302, headers={"Location": "https://bmc.example/redfish/v1/Systems/"})
+    final = _response(200)
+    session.get.side_effect = [redirect, final]
+
+    with patch.object(session_conn, "_ensure_session", return_value=session):
+        response = session_conn.get_response("/redfish/v1/Systems")
+
+    assert response is final
+    assert session.get.call_count == 2
+    session.get.assert_called_with(
+        "https://bmc.example/redfish/v1/Systems/",
+        timeout=session_conn.timeout,
+        allow_redirects=False,
+    )
+
+
+def test_get_response_does_not_follow_off_origin_redirect(
+    session_conn: RedfishConnection,
+) -> None:
+    """A redirect to a different host must never be followed: following it would hand the
+    authenticated session's X-Auth-Token header to that foreign host.
+    """
+    session = MagicMock()
+    redirect = _response(302, headers={"Location": "https://attacker.example/steal"})
+    session.get.return_value = redirect
+
+    with patch.object(session_conn, "_ensure_session", return_value=session):
+        response = session_conn.get_response("/redfish/v1/Systems")
+
+    assert response is redirect
+    session.get.assert_called_once()

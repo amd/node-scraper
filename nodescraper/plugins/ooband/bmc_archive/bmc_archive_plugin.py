@@ -24,6 +24,12 @@
 #
 ###############################################################################
 from nodescraper.base import OOBSSHDataPlugin
+from nodescraper.connection.oob_ssh import (
+    AmcInBandConnectionManager,
+    AmcInBandConnectionParams,
+    AmcShellHopConnectionManager,
+)
+from nodescraper.interfaces import DataPlugin
 
 from .bmc_archive_collector import BmcArchiveCollector
 from .bmc_archive_data import BmcArchiveDataModel
@@ -39,6 +45,29 @@ class OobBmcArchivePlugin(
 ):
     """Archive remote directories over BMC SSH using tar czf - <path>."""
 
+    DATA_MODEL = BmcArchiveDataModel
+    COLLECTOR = BmcArchiveCollector
+    COLLECTOR_ARGS = BmcArchiveCollectorArgs
+
+
+class OobAmcArchivePlugin(
+    DataPlugin[
+        AmcInBandConnectionManager,
+        AmcInBandConnectionParams,
+        BmcArchiveDataModel,
+        BmcArchiveCollectorArgs,
+        None,
+    ]
+):
+    """Archive remote directories over AMC SSH using tar czf - <path>.
+
+    Uses AmcInBandConnectionManager first. When that tunnel does not connect, collection
+    falls back to AmcShellHopConnectionManager. Same collector as OobBmcArchivePlugin, so
+    both plugins can run in the same node-scraper invocation.
+    """
+
+    CONNECTION_TYPE = AmcInBandConnectionManager
+    FALLBACK_CONNECTION_TYPE = AmcShellHopConnectionManager
     DATA_MODEL = BmcArchiveDataModel
     COLLECTOR = BmcArchiveCollector
     COLLECTOR_ARGS = BmcArchiveCollectorArgs

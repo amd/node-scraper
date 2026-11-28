@@ -48,19 +48,27 @@ def collector(system_info, conn_mock):
 
 def test_run_linux(collector, conn_mock):
     collector.system_info.os_family = OSFamily.LINUX
-    conn_mock.run_command.return_value = CommandArtifact(
-        exit_code=0,
-        stdout=(
-            "Filesystem        1B-blocks        Used    Available Use% Mounted on\n"
-            "tmpfs           53929857024   103428096  53826428928   1% /run\n"
-            "/dev/nvme0n1p2 943441641472 25645850624 869796294656   3% /\n"
-            "tmpfs          269649281024       20480 269649260544   1% /dev/shm\n"
-            "tmpfs               5242880           0      5242880   0% /run/lock\n"
-            "tmpfs           53929852928        4096  53929848832   1% /run/user/8199"
-        ),
-        stderr="",
-        command="sh -c 'df -lH | grep -v 'boot''",
+    df_stdout = (
+        "Filesystem        1B-blocks        Used    Available Use% Mounted on\n"
+        "tmpfs           53929857024   103428096  53826428928   1% /run\n"
+        "/dev/nvme0n1p2 943441641472 25645850624 869796294656   3% /\n"
+        "tmpfs          269649281024       20480 269649260544   1% /dev/shm\n"
+        "tmpfs               5242880           0      5242880   0% /run/lock\n"
+        "tmpfs           53929852928        4096  53929848832   1% /run/user/8199"
     )
+    mount_stdout = "/dev/nvme0n1p2 on / type ext4 (rw,relatime)\n"
+
+    def run_command(command, **kwargs):
+        if command == "mount":
+            return CommandArtifact(exit_code=0, stdout=mount_stdout, stderr="", command=command)
+        return CommandArtifact(
+            exit_code=0,
+            stdout=df_stdout,
+            stderr="",
+            command="sh -c 'df -lH | grep -v 'boot''",
+        )
+
+    conn_mock.run_command.side_effect = run_command
 
     result, data = collector.collect_data()
     assert result.status == ExecutionStatus.OK
@@ -72,7 +80,8 @@ def test_run_linux(collector, conn_mock):
                 used=25645850624,
                 percent=3,
             )
-        }
+        },
+        mount_table="/dev/nvme0n1p2 on / type ext4 (rw,relatime)\n",
     )
 
 

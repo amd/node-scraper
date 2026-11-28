@@ -77,6 +77,20 @@ class TestInBandConnectionManager(unittest.TestCase):
         mock_remote_shell.connect_ssh.assert_called_once()
         self.assertEqual(manager.connection, mock_remote_shell)
 
+    def test_connection_args_dict_parses_allow_unknown_hosts(self):
+        """allow_unknown_hosts in the connection config dict reaches the SSH params"""
+        manager = InBandConnectionManager(
+            system_info=self.system_info,
+            connection_args={
+                "hostname": "test_host",
+                "username": "testuser",
+                "password": "testpass",
+                "allow_unknown_hosts": True,
+            },
+        )
+
+        self.assertIs(manager.connection_args.allow_unknown_hosts, True)
+
     def test_connect_remote_no_credentials(self):
         """Test remote connection without SSH credentials"""
         from nodescraper.enums import ExecutionStatus

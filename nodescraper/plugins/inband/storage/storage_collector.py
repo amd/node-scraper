@@ -41,6 +41,7 @@ class StorageCollector(InBandDataCollector[StorageDataModel, None]):
     DATA_MODEL = StorageDataModel
     CMD_WINDOWS = """wmic LogicalDisk Where DriveType="3" Get DeviceId,Size,FreeSpace"""
     CMD = """sh -c 'df -lH -B1 | grep -v 'boot''"""
+    CMD_MOUNT = "mount"
     CMD_ESXI = "esxcli storage filesystem list"
 
     def collect_data(
@@ -116,9 +117,13 @@ class StorageCollector(InBandDataCollector[StorageDataModel, None]):
                 console_log=True,
             )
 
+        mount_table = None
+        if storage_data and self.system_info.os_family == OSFamily.LINUX:
+            mount_table = self._collect_mount_table()
+
         if storage_data:
             storage_data = dict(sorted(storage_data.items(), key=lambda x: x[1].total))
-            storage_model = StorageDataModel(storage_data=storage_data)
+            storage_model = StorageDataModel(storage_data=storage_data, mount_table=mount_table)
             self._log_event(
                 category="STORAGE_READ",
                 description="Available storage read",
@@ -131,3 +136,20 @@ class StorageCollector(InBandDataCollector[StorageDataModel, None]):
             self.result.message = "Storage info not found"
             self.result.status = ExecutionStatus.ERROR
         return self.result, storage_model
+
+    def _collect_mount_table(self) -> Optional[str]:
+        """Read the kernel mount table.
+
+        Returns:
+            mount command stdout, or None when the command fails.
+        """
+        res = self._run_sut_cmd(self.CMD_MOUNT, sudo=False)
+        if res.exit_code == 0 and (res.stdout or "").strip():
+            return res.stdout
+        self._log_event(
+            category=EventCategory.OS,
+            description="Error reading the mount table",
+            data={"command": res.command, "exit_code": res.exit_code, "stderr": res.stderr},
+            priority=EventPriority.WARNING,
+        )
+        return None

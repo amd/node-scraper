@@ -1508,3 +1508,44 @@ def test_esxi_unknown_error_uses_driver_body_severity(system_info):
     unknown = [e for e in res.events if e.description == "Unknown dmesg error"]
     assert len(unknown) == 1
     assert "unexpected thing" in str(unknown[0].data["match_content"])
+
+
+def test_hung_task_detected(system_info):
+    dmesg_data = DmesgData(
+        dmesg_content=(
+            "kern  :err   : 2024-11-24T17:53:23,028841-06:00 INFO: task kworker/0:1:123 blocked for more than 120 seconds.\n"
+            "kern  :err   : 2024-11-24T17:53:24,028841-06:00 echo 0 > /proc/sys/kernel/hung_task_timeout_secs disables this message.\n"
+            "kern  :info  : 2024-11-24T17:53:25,028841-06:00 Normal log entry\n"
+        )
+    )
+
+    analyzer = DmesgAnalyzer(system_info=system_info)
+    res = analyzer.analyze_data(
+        dmesg_data, args=DmesgAnalyzerArgs(check_unknown_dmesg_errors=False)
+    )
+
+    assert res.status == ExecutionStatus.ERROR
+    hung_events = [e for e in res.events if e.description == "Hung task detected"]
+    assert len(hung_events) == 1
+    assert hung_events[0].priority == EventPriority.ERROR
+    assert hung_events[0].category == "OS"
+
+
+def test_mes_failed_to_respond(system_info):
+    dmesg_data = DmesgData(
+        dmesg_content=(
+            "kern  :err   : 2024-11-24T17:53:23,028841-06:00 amdgpu 0004:01:00.0: MES(4, 1) failed to respond to msg=SET_HW_RSRC\n"
+            "kern  :info  : 2024-11-24T17:53:24,028841-06:00 Normal log entry\n"
+        )
+    )
+
+    analyzer = DmesgAnalyzer(system_info=system_info)
+    res = analyzer.analyze_data(
+        dmesg_data, args=DmesgAnalyzerArgs(check_unknown_dmesg_errors=False)
+    )
+
+    assert res.status == ExecutionStatus.ERROR
+    mes_events = [e for e in res.events if e.description == "MES failed to respond"]
+    assert len(mes_events) == 1
+    assert mes_events[0].priority == EventPriority.ERROR
+    assert mes_events[0].category == "SW_DRIVER"

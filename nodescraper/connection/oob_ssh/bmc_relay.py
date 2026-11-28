@@ -43,6 +43,29 @@ DEFAULT_EXEC_RELAY_CMD = "socat - TCP:{host}:{port}"
 EXEC_RELAY_CHANNEL_NAME = "exec-relay"
 
 
+def validate_exec_relay_cmd(exec_relay_cmd: str) -> str:
+    """Check that a relay command template can be formatted with a host and port.
+
+    Args:
+        exec_relay_cmd: Relay command template, for example "nc {host} {port}".
+
+    Returns:
+        The template unchanged.
+
+    Raises:
+        ValueError: If {host} or {port} is missing, or the template has other placeholders.
+    """
+    if "{host}" not in exec_relay_cmd or "{port}" not in exec_relay_cmd:
+        raise ValueError("exec_relay_cmd must contain both {host} and {port} placeholders.")
+    try:
+        exec_relay_cmd.format(host="192.0.2.1", port=1)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(
+            f"exec_relay_cmd may only use the {{host}} and {{port}} placeholders: {exc!r}"
+        ) from exc
+    return exec_relay_cmd
+
+
 class ChannelMode(str, Enum):
     """How the intermediate host reaches the target."""
 

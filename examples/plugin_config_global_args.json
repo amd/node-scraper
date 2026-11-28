@@ -1,0 +1,14 @@
+{
+  "global_args": {
+    "collection_args": {
+      "skip_sudo": true
+    },
+    "collection": true,
+    "analysis": false
+  },
+  "plugins": {
+    "DmesgPlugin": {},
+    "StoragePlugin": {}
+  },
+  "result_collators": {}
+}

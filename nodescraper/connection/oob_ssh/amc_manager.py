@@ -31,7 +31,11 @@ from typing import ClassVar, Optional
 import paramiko
 
 from nodescraper.connection.inband.inband import InBandConnection
-from nodescraper.connection.inband.inbandremote import RemoteShell, SSHConnectionError
+from nodescraper.connection.inband.inbandremote import (
+    RemoteShell,
+    SSHConnectionError,
+    WarningPolicyRemoteShell,
+)
 from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
 from nodescraper.interfaces.connectionmanager import ConnectionManager
 from nodescraper.models import TaskResult
@@ -41,7 +45,7 @@ from .amc_params import AmcInBandConnectionParams
 from .bmc_relay import exec_relay_failure_detail, open_relay_channel
 
 
-class AmcRemoteShell(RemoteShell):
+class AmcRemoteShell(WarningPolicyRemoteShell):
     """RemoteShell for the AMC, reached through the BMC.
 
     Uses WarningPolicy because the AMC sits on the BMC's internal USB-ethernet
@@ -49,8 +53,6 @@ class AmcRemoteShell(RemoteShell):
     fails, the plugin falls back to AmcShellHopConnectionManager which bypasses
     host-key checking on the BMC side.
     """
-
-    host_key_policy = paramiko.WarningPolicy
 
 
 class AmcInBandConnectionManager(ConnectionManager[InBandConnection, AmcInBandConnectionParams]):

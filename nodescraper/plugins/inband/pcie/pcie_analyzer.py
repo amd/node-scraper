@@ -412,6 +412,7 @@ class PcieAnalyzer(DataAnalyzer):
                 sorted_stat_fields,
                 sorted_mask_fields,
                 sorted_sev_fields,
+                strict=False,
             ):
                 pcie_field_stat_value = stat_field.get_val()
                 pcie_field_mask_value = mask_field.get_val()
@@ -489,6 +490,7 @@ class PcieAnalyzer(DataAnalyzer):
             for stat_field, mask_field in zip(
                 sorted_stat_fields,
                 sorted_mask_fields,
+                strict=False,
             ):
                 stat_val = stat_field.get_val()
                 if stat_val is not None and stat_val != 0:
@@ -679,7 +681,7 @@ class PcieAnalyzer(DataAnalyzer):
 
     def instantaneous_par_err_chk(self, bdf_cfg_space_dict: Dict[str, ECap16Gt]):
         """Instantaneous parity error check for ECap16Gt registers, will
-        log an event if any lanes have parity errors.
+        log a warning event if any lanes have parity errors.
 
         Parameters
         ----------
@@ -703,7 +705,7 @@ class PcieAnalyzer(DataAnalyzer):
                     self._log_event(
                         category=EventCategory.IO,
                         description="Lanes have parity errors",
-                        priority=EventPriority.ERROR,
+                        priority=EventPriority.WARNING,
                         data={
                             "bdf": bdf,
                             "reg_name": parity_register.__class__.__name__,

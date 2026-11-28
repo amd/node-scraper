@@ -117,8 +117,7 @@ class RedfishInventoryCollector(
             The task result and collected responses, or None when the service root cannot be read.
         """
         collect_args = args or RedfishInventoryCollectorArgs()
-        api_root = getattr(self.connection, "api_root", "redfish/v1")
-        root_path = "/" + str(api_root).strip("/")
+        root_path = self._default_discovery_root()
         responses: dict[str, dict] = {}
         seen: set[str] = set()
         found_collections = 0

@@ -13,9 +13,9 @@ fi
 # Use system certificate store so uv works behind corporate SSL proxies
 export UV_SYSTEM_CERTS=1
 
-# Create venv if not already present or if Python version is below 3.9
-if [ ! -d "venv" ] || ! venv/bin/python -c 'import sys; exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
-    uv venv --python python3 --no-python-downloads --seed venv
+# Create venv if not already present or if Python version is below 3.10
+if [ ! -d "venv" ] || ! venv/bin/python -c 'import sys; exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+    uv venv --python 3.10 --no-python-downloads --seed venv
 fi
 
 # Activate the desired venv

@@ -62,6 +62,18 @@ def bool_arg(str_input: str) -> bool:
     raise argparse.ArgumentTypeError("Invalid input, boolean value (True or False) expected")
 
 
+def _invalid_json_detail(error: json.JSONDecodeError) -> str:
+    """Describe where a JSON document failed to parse.
+
+    Args:
+        error: Decode error from json.loads or json.load.
+
+    Returns:
+        The parser message and location, without configuration values.
+    """
+    return f"{error.msg} at line {error.lineno}, column {error.colno}"
+
+
 def dict_arg(str_input: str) -> dict:
     """converts a json string into a dict
 
@@ -77,7 +89,9 @@ def dict_arg(str_input: str) -> dict:
     try:
         return json.loads(str_input)
     except json.JSONDecodeError as e:
-        raise argparse.ArgumentTypeError("Invalid json input for arg") from e
+        raise argparse.ArgumentTypeError(
+            f"Invalid json input for arg: {_invalid_json_detail(e)}"
+        ) from e
 
 
 class ModelArgHandler(Generic[TModelType]):
@@ -132,6 +146,8 @@ def json_arg(json_path: str) -> dict:
             data = json.load(input_file)
         return data
     except json.JSONDecodeError as e:
-        raise argparse.ArgumentTypeError(f"File {json_path} contains invalid JSON") from e
+        raise argparse.ArgumentTypeError(
+            f"File {json_path} contains invalid JSON: {_invalid_json_detail(e)}"
+        ) from e
     except FileNotFoundError as e:
         raise argparse.ArgumentTypeError(f"Unable to find file: {json_path}") from e

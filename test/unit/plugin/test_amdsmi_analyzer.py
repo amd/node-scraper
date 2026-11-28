@@ -1738,7 +1738,9 @@ def test_analyze_data_unconfigured_fabric_completes(mock_analyzer):
         xgmi_link=[XgmiLinks(gpu=0, bdf="0000:00:00.0", link_status=[LinkStatusTable.UP])],
     )
 
-    result = analyzer.analyze_data(data, AmdSmiAnalyzerArgs(check_xgmi_or_peer_links_status=True))
+    result = analyzer.analyze_data(
+        data, AmdSmiAnalyzerArgs(check_fabric=True, check_xgmi_or_peer_links_status=True)
+    )
 
     assert result.status != ExecutionStatus.EXECUTION_FAILURE
     assert not any(e.priority == EventPriority.CRITICAL for e in result.events)
@@ -1751,3 +1753,23 @@ def test_analyze_data_unconfigured_fabric_completes(mock_analyzer):
         and e.description == "All XGMI/peer GPU links are working fine"
         for e in result.events
     )
+
+
+def test_analyze_data_skips_fabric_when_disabled(mock_analyzer):
+    """Setting check_fabric to false skips the fabric check on unconfigured GPUs."""
+    analyzer = mock_analyzer
+
+    data = AmdSmiDataModel(
+        version=None,
+        static=None,
+        process=None,
+        firmware=None,
+        partition=None,
+        gpu_list=None,
+        fabric=[create_unconfigured_fabric(gpu) for gpu in range(4)],
+    )
+
+    result = analyzer.analyze_data(data, AmdSmiAnalyzerArgs(check_fabric=False))
+
+    assert not any(e.description.startswith("Fabric data mismatch") for e in result.events)
+    assert result.status != ExecutionStatus.ERROR

@@ -38,7 +38,34 @@ class RegexSearchAnalyzerArgs(AnalyzerArgs):
         description=(
             "Regex patterns to search for; each dict may include regex (str), message, "
             "event_category, event_priority (same as Dmesg analyzer error_regex). "
+            "Set requires_host_down true to search that pattern only when host_alive is false."
         ),
+    )
+    host_alive: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Host reachability. Patterns with requires_host_down and the garbled-text check "
+            "run only when this is false."
+        ),
+    )
+    check_garbled: bool = Field(
+        default=False,
+        description=(
+            "When host_alive is false, report text that is mostly NUL or Unicode replacement "
+            "characters. A match needs more garbage characters than both garbled_min_chars "
+            "and garbled_min_ratio of the text."
+        ),
+    )
+    garbled_min_chars: int = Field(
+        default=4,
+        ge=0,
+        description="Minimum garbage-character count the garbled check must exceed.",
+    )
+    garbled_min_ratio: float = Field(
+        default=0.05,
+        ge=0,
+        le=1,
+        description="Minimum garbage-character ratio of the text the garbled check must exceed.",
     )
     interval_to_collapse_event: int = Field(
         default=60,

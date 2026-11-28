@@ -55,6 +55,10 @@ class PcieCollectorArgs(CollectorArgs):
             "Not supported on ESXi."
         ),
     )
+    collect_extended_config: bool = Field(
+        default=False,
+        description="When True, read the 4096-byte PCIe config space with lspci -xxxx (needs sudo).",
+    )
     upstream_steps_to_collect: Optional[int] = Field(
         default=None,
         description="Number of upstream bridge hops to collect per endpoint. None = full path.",
