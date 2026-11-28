@@ -12,7 +12,7 @@ permissions:
 jobs:
   run_tests:
     runs-on: [ self-hosted ]
-    container: public.ecr.aws/docker/library/python:3.9
+    container: public.ecr.aws/docker/library/python:3.10
 
     steps:
     - uses: actions/checkout@v5
