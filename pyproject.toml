@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "Automated data collection and analysis for system debug."
 authors = [{ name = "AMD" }]
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 
 keywords = [
@@ -27,23 +27,6 @@ dependencies = [
     "requests",
     "pytz",
     "urllib3>=2.6.0"
-]
-
-[project.optional-dependencies]
-dev = [
-    "build",
-    "black",
-    "pylint",
-    "coverage",
-    "twine",
-    "ruff",
-    "pre-commit",
-    "pytest",
-    "pytest-cov",
-    "mypy",
-    "types-paramiko",
-    "types-requests",
-    "types-setuptools",
 ]
 
 [project.urls]
@@ -69,23 +52,78 @@ nodescraper = ["py.typed"]
 [project.scripts]
 node-scraper = "nodescraper.cli:cli_entry"
 
+[project.entry-points."nodescraper.plugins"]
+AmcRedfishDiagPlugin = "nodescraper.plugins.ooband.amc_redfish_diag.amc_diag_plugin:AmcRedfishDiagPlugin"
+AmcRedfishEndpointPlugin = "nodescraper.plugins.ooband.redfish_endpoint.endpoint_plugin:AmcRedfishEndpointPlugin"
+AmcRedfishEventLogPlugin = "nodescraper.plugins.ooband.redfish_event_log.event_log_plugin:AmcRedfishEventLogPlugin"
+AmcRedfishInventoryPlugin = "nodescraper.plugins.ooband.redfish_inventory.inventory_plugin:AmcRedfishInventoryPlugin"
+AmcJournalctlPlugin = "nodescraper.plugins.ooband.bmc_journalctl.bmc_journalctl_plugin:AmcJournalctlPlugin"
+AmdSmiFlavorPlugin = "nodescraper.plugins.inband.amdsmi.amdsmi_flavor_plugin:AmdSmiFlavorPlugin"
+AmdSmiPlugin = "nodescraper.plugins.inband.amdsmi.amdsmi_plugin:AmdSmiPlugin"
+BmcJournalctlPlugin = "nodescraper.plugins.ooband.bmc_journalctl.bmc_journalctl_plugin:BmcJournalctlPlugin"
+BiosPlugin = "nodescraper.plugins.inband.bios.bios_plugin:BiosPlugin"
+BmcFruPlugin = "nodescraper.plugins.ooband.bmc_fru_plugin.fru_plugin:BmcFruPlugin"
+CmdlinePlugin = "nodescraper.plugins.inband.cmdline.cmdline_plugin:CmdlinePlugin"
+DeviceEnumerationPlugin = "nodescraper.plugins.inband.device_enumeration.device_enumeration_plugin:DeviceEnumerationPlugin"
+DimmPlugin = "nodescraper.plugins.inband.dimm.dimm_plugin:DimmPlugin"
+DkmsPlugin = "nodescraper.plugins.inband.dkms.dkms_plugin:DkmsPlugin"
+DmesgPlugin = "nodescraper.plugins.inband.dmesg.dmesg_plugin:DmesgPlugin"
+FabricsPlugin = "nodescraper.plugins.inband.fabrics.fabrics_plugin:FabricsPlugin"
+GenericCollectionPlugin = "nodescraper.plugins.generic_collection.inband_plugin:GenericCollectionPlugin"
+JournalPlugin = "nodescraper.plugins.inband.journal.journal_plugin:JournalPlugin"
+KernelModulePlugin = "nodescraper.plugins.inband.kernel_module.kernel_module_plugin:KernelModulePlugin"
+KernelPlugin = "nodescraper.plugins.inband.kernel.kernel_plugin:KernelPlugin"
+MemoryPlugin = "nodescraper.plugins.inband.memory.memory_plugin:MemoryPlugin"
+Mi4xxServiceabilityPlugin = "nodescraper.plugins.serviceability.mi4xx.serviceability_plugin_mi4xx:Mi4xxServiceabilityPlugin"
+NetworkPlugin = "nodescraper.plugins.inband.network.network_plugin:NetworkPlugin"
+NicPlugin = "nodescraper.plugins.inband.nic.nic_plugin:NicPlugin"
+NvmePlugin = "nodescraper.plugins.inband.nvme.nvme_plugin:NvmePlugin"
+OobAmcArchivePlugin = "nodescraper.plugins.ooband.bmc_archive.bmc_archive_plugin:OobAmcArchivePlugin"
+OobBmcArchivePlugin = "nodescraper.plugins.ooband.bmc_archive.bmc_archive_plugin:OobBmcArchivePlugin"
+OobCperPlugin = "nodescraper.plugins.ooband.oob_cper.oob_cper_plugin:OobCperPlugin"
+OobGenericCollectionPlugin = "nodescraper.plugins.generic_collection.oob_plugin:OobGenericCollectionPlugin"
+OsPlugin = "nodescraper.plugins.inband.os.os_plugin:OsPlugin"
+PackagePlugin = "nodescraper.plugins.inband.package.package_plugin:PackagePlugin"
+PciePlugin = "nodescraper.plugins.inband.pcie.pcie_plugin:PciePlugin"
+ProcessPlugin = "nodescraper.plugins.inband.process.process_plugin:ProcessPlugin"
+RdmaPlugin = "nodescraper.plugins.inband.rdma.rdma_plugin:RdmaPlugin"
+RedfishEndpointPlugin = "nodescraper.plugins.ooband.redfish_endpoint.endpoint_plugin:RedfishEndpointPlugin"
+RedfishEventLogPlugin = "nodescraper.plugins.ooband.redfish_event_log.event_log_plugin:RedfishEventLogPlugin"
+RedfishInventoryPlugin = "nodescraper.plugins.ooband.redfish_inventory.inventory_plugin:RedfishInventoryPlugin"
+RedfishOemDiagPlugin = "nodescraper.plugins.ooband.redfish_oem_diag.oem_diag_plugin:RedfishOemDiagPlugin"
+RegexSearchPlugin = "nodescraper.plugins.inband.regex_search.regex_search_plugin:RegexSearchPlugin"
+RocmPlugin = "nodescraper.plugins.inband.rocm.rocm_plugin:RocmPlugin"
+ScaleOutAristaPlugin = "nodescraper.plugins.inband.switch.scale_out_arista.scale_out_arista_plugin:ScaleOutAristaPlugin"
+ScaleOutDellPlugin = "nodescraper.plugins.inband.switch.scale_out_dell.scale_out_dell_plugin:ScaleOutDellPlugin"
+ScaleUpSonicPlugin = "nodescraper.plugins.inband.switch.scale_up_sonic.scale_up_sonic_plugin:ScaleUpSonicPlugin"
+ServiceabilityPluginBase = "nodescraper.plugins.serviceability.serviceability_plugin_base:ServiceabilityPluginBase"
+ServiceabilityPluginMI3XX = "nodescraper.plugins.serviceability.mi3xx.serviceability_plugin_mi3xx:ServiceabilityPluginMI3XX"
+StoragePlugin = "nodescraper.plugins.inband.storage.storage_plugin:StoragePlugin"
+SysSettingsPlugin = "nodescraper.plugins.inband.sys_settings.sys_settings_plugin:SysSettingsPlugin"
+SysctlPlugin = "nodescraper.plugins.inband.sysctl.sysctl_plugin:SysctlPlugin"
+SyslogPlugin = "nodescraper.plugins.inband.syslog.syslog_plugin:SyslogPlugin"
+UptimePlugin = "nodescraper.plugins.inband.uptime.uptime_plugin:UptimePlugin"
+
 [project.entry-points."nodescraper.plugin_configs"]
 NodeStatus = "nodescraper.pluginrecipe.node_status:NodeStatus"
 AllIbPlugins = "nodescraper.pluginrecipe.all_ib_plugins:AllIbPlugins"
 
 [tool.black]
 line-length = 100
-target_version = ['py39']
+target_version = ['py310']
 
 [tool.isort]
 profile = "black"
+
+[tool.ruff]
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["F", "B", "T20", "N", "W", "I", "E"]
 ignore = ["E501", "N806"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 mypy_path = ["test/unit"]
 explicit_package_bases = true
 

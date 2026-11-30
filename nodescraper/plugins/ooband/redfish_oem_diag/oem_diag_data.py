@@ -36,6 +36,7 @@ class OemDiagTypeResult(DataModel):
     success: bool = False
     error: Optional[str] = None
     metadata: Optional[dict[str, Any]] = None
+    archive_path: Optional[str] = None
 
 
 class RedfishOemDiagDataModel(DataModel):

@@ -24,24 +24,31 @@
 #
 ###############################################################################
 import io
+import math
 from collections import defaultdict
 from typing import Any, Mapping, Optional, Union
 
 from nodescraper.enums import EventCategory, EventPriority
 from nodescraper.interfaces import DataAnalyzer
 from nodescraper.models import TaskResult
+from nodescraper.utils import unit_size_to_bytes
 
 from .amdsmidata import (
     AmdSmiDataModel,
     AmdSmiMetric,
     AmdSmiStatic,
     EccData,
+    EccState,
+    Fabric,
     Fw,
+    LinkStatusTable,
     Partition,
     Processes,
+    ValueUnit,
+    XgmiLinks,
     XgmiMetrics,
 )
-from .analyzer_args import AmdSmiAnalyzerArgs
+from .analyzer_args import AmdSmiAnalyzerArgs, PowerConfig
 from .cper import CperAnalysisTaskMixin
 
 
@@ -77,6 +84,33 @@ def _gpu_unavailable_description(
     else:
         description = f"{check_name} not available on {gpu_text}"
     return description, description
+
+
+def _umc_ecc_state(ecc_block_state: Union[dict, str]) -> Optional[EccState]:
+    """Return the UMC block state from amd-smi static RAS data."""
+    if not isinstance(ecc_block_state, dict):
+        return None
+    for name, state in ecc_block_state.items():
+        if str(name).strip().upper() == "UMC":
+            return state if isinstance(state, EccState) else None
+    return None
+
+
+def _vram_size_gib(size: ValueUnit) -> Optional[float]:
+    """Convert an amd-smi VRAM size to GiB."""
+    nbytes = unit_size_to_bytes(size.value, size.unit)
+    if nbytes is None:
+        return None
+    return nbytes / (1024**3)
+
+
+def _is_all_zeros(value: Union[str, list[str]]) -> bool:
+    """Return True if every comma or space separated entry is zero."""
+    values = value if isinstance(value, list) else [value]
+    tokens = [tok for item in values for tok in str(item).replace(",", " ").split()]
+    if not tokens:
+        return False
+    return all(set(tok) == {"0"} for tok in tokens)
 
 
 def _static_mismatch_description(payload: dict[str, Any]) -> tuple[str, str]:
@@ -235,6 +269,70 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                 console_log=True,
             )
 
+    def check_power_cap_consistency(
+        self,
+        amdsmi_static_data: list[AmdSmiStatic],
+        power_config: PowerConfig,
+    ) -> None:
+        """Check that all GPUs have the same resolved maximum power cap."""
+        if power_config.power_cap_mismatch_allowed:
+            return
+
+        power_caps: dict[int, float] = {}
+        for gpu in amdsmi_static_data:
+            limit = gpu.limit
+            max_power_vu = limit.resolved_max_power() if limit is not None else None
+            if max_power_vu is None or max_power_vu.value is None:
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description=f"GPU {gpu.gpu}: power cap is not available",
+                    priority=EventPriority.WARNING,
+                    data={"gpu": gpu.gpu},
+                    console_log=True,
+                )
+                continue
+
+            try:
+                power_caps[gpu.gpu] = float(max_power_vu.value)
+            except (TypeError, ValueError):
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description=f"GPU {gpu.gpu}: power cap is invalid",
+                    priority=EventPriority.WARNING,
+                    data={"gpu": gpu.gpu, "power_cap": max_power_vu.value},
+                    console_log=True,
+                )
+
+        if len(power_caps) < 2:
+            return
+
+        expected_power_cap = next(iter(power_caps.values()))
+        mismatched_power_caps = {
+            gpu: power_cap
+            for gpu, power_cap in power_caps.items()
+            if power_cap != expected_power_cap
+        }
+        if mismatched_power_caps:
+            desc, details = _gpu_mismatch_description(
+                "GPU power cap",
+                expected_power_cap,
+                mismatched_power_caps,
+                unit=" W",
+            )
+            self._log_event(
+                category=EventCategory.PLATFORM,
+                description=desc,
+                priority=EventPriority.ERROR,
+                data={
+                    "gpus": list(mismatched_power_caps.keys()),
+                    "power_caps": power_caps,
+                    "mismatched_power_caps": mismatched_power_caps,
+                    "expected_power_cap": expected_power_cap,
+                    "details": details,
+                },
+                console_log=True,
+            )
+
     def check_expected_driver_version(
         self,
         amdsmi_static_data: list[AmdSmiStatic],
@@ -314,7 +412,11 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                             category=EventCategory.IO,
                             description=f"GPU: {gpu} PCIe link speed is not Gen5 (32 GT/s)",
                             priority=EventPriority.ERROR,
-                            data={"gpu": gpu, "pcie_speed": speed_val, "expected": 32.0},
+                            data={
+                                "gpu": gpu,
+                                "pcie_speed": speed_val,
+                                "expected": 32.0,
+                            },
                             console_log=True,
                         )
                 except (ValueError, TypeError):
@@ -337,7 +439,10 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                     category=EventCategory.IO,
                     description=f"GPU: {gpu} has PCIe replay rollover count: {pcie_data.replay_roll_over_count}",
                     priority=EventPriority.WARNING,
-                    data={"gpu": gpu, "replay_roll_over_count": pcie_data.replay_roll_over_count},
+                    data={
+                        "gpu": gpu,
+                        "replay_roll_over_count": pcie_data.replay_roll_over_count,
+                    },
                     console_log=True,
                 )
 
@@ -381,7 +486,10 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                     category=EventCategory.IO,
                     description=f"GPU: {gpu} has received {pcie_data.nak_received_count} PCIe NAKs",
                     priority=EventPriority.WARNING,
-                    data={"gpu": gpu, "nak_received_count": pcie_data.nak_received_count},
+                    data={
+                        "gpu": gpu,
+                        "nak_received_count": pcie_data.nak_received_count,
+                    },
                     console_log=True,
                 )
 
@@ -440,6 +548,183 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                         },
                         console_log=True,
                     )
+
+    def check_gpu_memory(
+        self,
+        amdsmi_metric_data: Optional[list[AmdSmiMetric]],
+        minimum_available_percent: float,
+    ) -> None:
+        """Check the minimum free VRAM percentage for each GPU."""
+        if amdsmi_metric_data is None or len(amdsmi_metric_data) == 0:
+            self._log_event(
+                category=EventCategory.PLATFORM,
+                description="No AMD SMI metric data available",
+                priority=EventPriority.WARNING,
+                data={"amdsmi_metric_data": amdsmi_metric_data},
+            )
+            return
+        for metric in amdsmi_metric_data:
+            memory = metric.mem_usage
+            total_vram = memory.total_vram if memory is not None else None
+            free_vram = memory.free_vram if memory is not None else None
+            values = {
+                "gpu": metric.gpu,
+                "total_vram": total_vram.value if total_vram is not None else None,
+                "free_vram": free_vram.value if free_vram is not None else None,
+                "unit": total_vram.unit if total_vram is not None else None,
+                "minimum_available_percent": minimum_available_percent,
+            }
+
+            if total_vram is None or free_vram is None:
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description=f"GPU {metric.gpu} VRAM information is unavailable",
+                    priority=EventPriority.WARNING,
+                    data=values,
+                    console_log=True,
+                )
+                continue
+
+            try:
+                total_value = float(total_vram.value)
+                free_value = float(free_vram.value)
+            except (TypeError, ValueError):
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description=(
+                        f"GPU {metric.gpu} was not able to parse available VRAM from memory usage"
+                    ),
+                    priority=EventPriority.WARNING,
+                    data=values,
+                    console_log=True,
+                )
+                continue
+
+            if (
+                not math.isfinite(total_value)
+                or not math.isfinite(free_value)
+                or total_value <= 0
+                or free_value < 0
+                or total_vram.unit != free_vram.unit
+            ):
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description=(
+                        f"GPU {metric.gpu} VRAM values are invalid "
+                        f"(total={total_vram.value} {total_vram.unit}, "
+                        f"free={free_vram.value} {free_vram.unit})"
+                    ),
+                    priority=EventPriority.WARNING,
+                    data=values,
+                    console_log=True,
+                )
+                continue
+
+            available_percent = free_value / total_value * 100
+            if available_percent < minimum_available_percent:
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description=(
+                        f"GPU {metric.gpu} free VRAM is {available_percent:.2f}% "
+                        f"(minimum {minimum_available_percent:.2f}%)"
+                    ),
+                    priority=EventPriority.WARNING,
+                    data={
+                        **values,
+                        "available_percent": available_percent,
+                    },
+                    console_log=True,
+                )
+
+    def check_min_hbm_gib_per_gpu(
+        self, amdsmi_static_data: list[AmdSmiStatic], minimum_gib: float
+    ) -> None:
+        """Require each GPU's static VRAM size to be at least minimum_gib."""
+        short: dict[int, float] = {}
+        unavailable: list[int] = []
+        for gpu_data in amdsmi_static_data:
+            size = gpu_data.vram.size if gpu_data.vram is not None else None
+            gib = _vram_size_gib(size) if size is not None else None
+            if gib is None:
+                unavailable.append(gpu_data.gpu)
+            elif gib < minimum_gib:
+                short[gpu_data.gpu] = round(gib, 2)
+
+        if unavailable:
+            desc, details = _gpu_unavailable_description(
+                "HBM size",
+                unavailable,
+                expected=f"{minimum_gib} GiB",
+            )
+            self._log_event(
+                category=EventCategory.PLATFORM,
+                description=desc,
+                priority=EventPriority.ERROR,
+                data={"gpus": unavailable, "min_hbm_gib_per_gpu": minimum_gib, "details": details},
+                console_log=True,
+            )
+        if short:
+            desc, details = _gpu_mismatch_description(
+                "HBM size",
+                minimum_gib,
+                short,
+                unit=" GiB",
+            )
+            self._log_event(
+                category=EventCategory.PLATFORM,
+                description=desc,
+                priority=EventPriority.ERROR,
+                data={
+                    "hbm_gib_by_gpu": short,
+                    "min_hbm_gib_per_gpu": minimum_gib,
+                    "details": details,
+                },
+                console_log=True,
+            )
+
+    def check_umc_ras_enabled(self, amdsmi_static_data: list[AmdSmiStatic]) -> None:
+        """Require UMC RAS to be enabled when per-block data is available.
+
+        Args:
+            amdsmi_static_data: Static amd-smi data for each GPU.
+
+        Returns:
+            None.
+        """
+        unavailable: list[int] = []
+        not_enabled: dict[int, str] = {}
+        for gpu_data in amdsmi_static_data:
+            block_states = gpu_data.ras.ecc_block_state
+            if not isinstance(block_states, dict):
+                unavailable.append(gpu_data.gpu)
+                continue
+            umc_state = _umc_ecc_state(block_states)
+            if umc_state is None:
+                unavailable.append(gpu_data.gpu)
+            elif umc_state != EccState.ENABLED:
+                not_enabled[gpu_data.gpu] = umc_state.value
+
+        if unavailable:
+            self._log_event(
+                category=EventCategory.RAS,
+                description="UMC RAS state is unavailable for one or more GPUs",
+                priority=EventPriority.ERROR,
+                data={"gpus": unavailable},
+                console_log=True,
+            )
+        if not_enabled:
+            desc, details = _gpu_mismatch_description(
+                "UMC RAS (HBM ECC)",
+                "ENABLED",
+                not_enabled,
+            )
+            self._log_event(
+                category=EventCategory.RAS,
+                description=desc,
+                priority=EventPriority.ERROR,
+                data={"umc_ras_by_gpu": not_enabled, "details": details},
+                console_log=True,
+            )
 
     def check_amdsmi_metric_ecc(self, amdsmi_metric_data: list[AmdSmiMetric]):
         """Check ECC counts in all blocks for all GPUs
@@ -631,7 +916,12 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                     and device_id[1].upper() not in dev_actual.upper()
                 ):
                     mismatches.append(
-                        (gpu_data.gpu, "device_id", f"{device_id[0]}|{device_id[1]}", dev_actual)
+                        (
+                            gpu_data.gpu,
+                            "device_id",
+                            f"{device_id[0]}|{device_id[1]}",
+                            dev_actual,
+                        )
                     )
 
             if subsystem_id[0] is not None and subsystem_id[1] is not None:
@@ -933,6 +1223,155 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                     console_log=True,
                 )
 
+    def check_fabric(
+        self,
+        fabric_data: Optional[list[Fabric]],
+        expected_accel_state: str = "ACTIVE",
+        expected_fabric_type: str = "UALOE",
+    ) -> None:
+        """Check fabric state, type, pod IDs and accelerator maps for all GPUs
+
+        Args:
+            fabric_data (Optional[list[Fabric]]): fabric data from amd-smi fabric
+            expected_accel_state (str): expected accel_state value
+            expected_fabric_type (str): expected fabric_type value
+        """
+        if not fabric_data:
+            self._log_event(
+                category=EventCategory.NETWORK,
+                description="Fabric data is not available and cannot be checked",
+                priority=EventPriority.WARNING,
+                data={"fabric": fabric_data},
+            )
+            return
+
+        expected_state = expected_accel_state.strip().upper()
+        expected_type = expected_fabric_type.strip().upper()
+        issues: list[dict[str, Any]] = []
+
+        def _add(gpu: int, field: str, expected: object, actual: object) -> None:
+            issues.append(
+                {
+                    "gpu": gpu,
+                    "field": field,
+                    "expected": str(expected),
+                    "actual": str(actual),
+                }
+            )
+
+        for entry in fabric_data:
+            info = entry.fabric_info
+            gpu = entry.gpu
+            accel_state = info.accel_state if info else None
+            if accel_state is None or accel_state.strip().upper() != expected_state:
+                _add(gpu, "accel_state", expected_state, accel_state or "N/A")
+                if accel_state == "UNCONFIGURED":
+                    # Skip all other fabric checks for this GPU if it is unconfigured
+                    continue
+
+            fabric_type = info.fabric_type if info else None
+            if fabric_type is None or fabric_type.strip().upper() != expected_type:
+                _add(gpu, "fabric_type", expected_type, fabric_type or "N/A")
+
+            ppod_id = info.ppod_id if info else None
+            if ppod_id is None or set(ppod_id) <= {"0", "-"}:
+                _add(gpu, "ppod_id", "non-zero", ppod_id or "N/A")
+
+            for field in ("local_accelerators", "local_active_accelerators"):
+                value = getattr(info, field) if info else None
+                if value is None or _is_all_zeros(value):
+                    _add(gpu, field, "non-zero", value if value is not None else "N/A")
+
+            for field in ("ppod_size", "vpod_size"):
+                value = getattr(info, field) if info else None
+                if not value:
+                    _add(gpu, field, "non-zero", value if value is not None else "N/A")
+
+        if issues:
+            gpus_affected = len({i["gpu"] for i in issues})
+            details = "; ".join(
+                f"GPU {item['gpu']} {item['field']}: expected {item['expected']}, "
+                f"actual {item['actual']}"
+                for item in issues
+            )
+            self._log_event(
+                category=EventCategory.NETWORK,
+                description=f"Fabric data mismatch on {gpus_affected} GPU(s)",
+                priority=EventPriority.ERROR,
+                data={
+                    "expected_accel_state": expected_state,
+                    "expected_fabric_type": expected_type,
+                    "mismatches": issues,
+                    "details": details,
+                },
+                console_log=True,
+            )
+
+    def check_xgmi_or_peer_links_status(self, xgmi_links: Optional[list[XgmiLinks]]) -> None:
+        """Check XGMI or peer-link status: U passes, SELF is ignored, D/X warn."""
+        if not xgmi_links:
+            self._log_event(
+                category=EventCategory.IO,
+                description="XGMI/peer link data is not available and cannot be checked",
+                priority=EventPriority.WARNING,
+                data={"xgmi_links": xgmi_links},
+                console_log=True,
+            )
+            return
+
+        down_links: list[dict[str, Any]] = []
+        degraded_links: list[dict[str, Any]] = []
+        healthy_link_count = 0
+        for gpu_links in xgmi_links:
+            for link_index, status in enumerate(gpu_links.link_status):
+                if status == LinkStatusTable.SELF:
+                    continue
+                link_data = {
+                    "gpu": gpu_links.gpu,
+                    "link_index": link_index,
+                    "status": status.value,
+                }
+                if status == LinkStatusTable.DOWN:
+                    down_links.append(link_data)
+                elif status == LinkStatusTable.DISABLED:
+                    degraded_links.append(link_data)
+                elif status == LinkStatusTable.UP:
+                    healthy_link_count += 1
+
+        if not down_links and not degraded_links and healthy_link_count > 0:
+            self._log_event(
+                category=EventCategory.IO,
+                description="All XGMI/peer GPU links are working fine",
+                priority=EventPriority.INFO,
+                data={"healthy_link_count": healthy_link_count},
+                console_log=True,
+            )
+
+        if down_links:
+            self._log_event(
+                category=EventCategory.IO,
+                description=(f"XGMI/peer links contain {len(down_links)} down/error links"),
+                priority=EventPriority.WARNING,
+                data={
+                    "down_links": down_links,
+                    "link_error_count": len(down_links),
+                },
+                console_log=True,
+            )
+
+        if degraded_links:
+            self._log_event(
+                category=EventCategory.IO,
+                description=(
+                    f"XGMI/peer links contain {len(degraded_links)} " "disabled/degraded links"
+                ),
+                priority=EventPriority.WARNING,
+                data={
+                    "degraded_links": degraded_links,
+                },
+                console_log=True,
+            )
+
     def analyze_data(
         self, data: AmdSmiDataModel, args: Optional[AmdSmiAnalyzerArgs] = None
     ) -> TaskResult:
@@ -962,6 +1401,12 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
             self.check_amdsmi_metric_ecc_totals(data.metric)
             self.check_amdsmi_metric_ecc(data.metric)
 
+        if args.gpu_memory:
+            self.check_gpu_memory(
+                data.metric,
+                args.gpu_memory.minimum_available_percent,
+            )
+
         if args.expected_gpu_processes:
             self.expected_gpu_processes(data.process, args.expected_gpu_processes)
 
@@ -972,9 +1417,18 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                 priority=EventPriority.WARNING,
                 data={"amdsmi_static_data": data.static},
             )
+            if args.min_hbm_gib_per_gpu is not None or args.ecc_required:
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description="AMD SMI static data is required for HBM size and ECC gates",
+                    priority=EventPriority.ERROR,
+                    console_log=True,
+                )
         else:
             if args.expected_max_power:
                 self.check_expected_max_power(data.static, args.expected_max_power)
+            if args.power:
+                self.check_power_cap_consistency(data.static, args.power)
             if args.expected_driver_version:
                 self.check_expected_driver_version(data.static, args.expected_driver_version)
 
@@ -994,6 +1448,10 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                     (args.devid_ep, args.devid_ep),
                     sku_name=args.sku_name,
                 )
+            if args.min_hbm_gib_per_gpu is not None:
+                self.check_min_hbm_gib_per_gpu(data.static, args.min_hbm_gib_per_gpu)
+            if args.ecc_required:
+                self.check_umc_ras_enabled(data.static)
 
         if args.expected_memory_partition_mode or args.expected_compute_partition_mode:
             self.check_expected_memory_partition_mode(
@@ -1019,5 +1477,15 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
             self.check_expected_xgmi_link_speed(
                 data.xgmi_metric, expected_xgmi_speed=args.expected_xgmi_speed
             )
+
+        if data.fabric and args.check_fabric:
+            self.check_fabric(
+                data.fabric,
+                expected_accel_state=args.expected_accel_state,
+                expected_fabric_type=args.expected_fabric_type,
+            )
+
+        if args.check_xgmi_or_peer_links_status:
+            self.check_xgmi_or_peer_links_status(data.xgmi_link)
 
         return self.result

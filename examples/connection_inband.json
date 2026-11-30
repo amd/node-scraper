@@ -1,0 +1,8 @@
+{
+  "InBandConnectionManager": {
+    "hostname": "remote-host.example.com",
+    "port": 22,
+    "username": "myuser",
+    "key_filename": "/path/to/private/key"
+  }
+}

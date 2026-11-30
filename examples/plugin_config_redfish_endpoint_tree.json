@@ -1,0 +1,16 @@
+{
+  "name": "Redfish endpoint tree",
+  "desc": "Discover Redfish links from the service root instead of a fixed URI list.",
+  "global_args": {},
+  "plugins": {
+    "RedfishEndpointPlugin": {
+      "collection_args": {
+        "discover_tree": true,
+        "tree_max_depth": 2,
+        "tree_max_endpoints": 200,
+        "max_workers": 4
+      }
+    }
+  },
+  "result_collators": {}
+}

@@ -109,7 +109,11 @@ class TableSummary(PluginResultCollator):
             border = "+" + "+".join("-" * (w + 2) for w in col_widths) + "+"
 
             def render_physical_row(parts: list[str]) -> str:
-                return "| " + " | ".join(p.ljust(w) for p, w in zip(parts, col_widths)) + " |"
+                return (
+                    "| "
+                    + " | ".join(p.ljust(w) for p, w in zip(parts, col_widths, strict=False))
+                    + " |"
+                )
 
             table_lines: list[str] = [border, render_physical_row(headers), border]
             for wrow in wrapped_rows:
@@ -143,7 +147,8 @@ class TableSummary(PluginResultCollator):
             table_sections.append(table)
 
         serviceability_tables = render_serviceability_recommendation_tables_for_plugin_results(
-            plugin_results
+            plugin_results,
+            logger=self.logger,
         )
         if serviceability_tables:
             table_sections.append(serviceability_tables)

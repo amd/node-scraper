@@ -27,7 +27,7 @@ import io
 import json
 import re
 from tarfile import TarFile
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, TypeVar, Union
 
 from pydantic import BaseModel, ValidationError
 
@@ -42,9 +42,20 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     AmdSmiStatic,
     AmdSmiVersion,
     BadPages,
+    CoreMetric,
+    CpuDimmPowConsumption,
+    CpuDimmTempRangeRate,
+    CpuDimmThermalSensor,
+    CpuIoBandwidth,
+    CpuLclkDpmLevel,
+    CpuMetric,
+    CpuSvi3VrControllerTemp,
+    CpuXgmiBandwidth,
     EccState,
+    Fabric,
     Fw,
     FwListItem,
+    NodeInfo,
     Partition,
     PartitionCompute,
     PartitionMemory,
@@ -78,23 +89,67 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
 from nodescraper.plugins.inband.amdsmi.collector_args import AmdSmiCollectorArgs
 from nodescraper.utils import get_exception_traceback, shell_quote
 
+T = TypeVar("T", bound=BaseModel)
+
+_AFID_ABSENT = {"-", "n/a", "na"}
+# First integer in the AFID column. The file name can contain digits.
+_AFID_VALUE_RE = re.compile(r"\d+")
+
+
+def _parse_afid_output(output: str) -> Optional[int]:
+    """Return the AFID from amd-smi output, or None when the value is absent.
+
+    Args:
+        output: stdout from ras --afid --cper-file.
+
+    Returns:
+        The AFID integer, or None for a dash or N/A.
+    """
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("empty AFID output")
+    header_index = next(
+        (index for index, line in enumerate(lines) if line.lower().startswith("file_name")),
+        None,
+    )
+    if header_index is None:
+        data_line = lines[0]
+    elif header_index + 1 >= len(lines):
+        raise ValueError("AFID table has no data row")
+    else:
+        data_line = lines[header_index + 1]
+    tokens = data_line.split()
+    cell = tokens[0] if len(tokens) == 1 else " ".join(tokens[1:])
+    if cell.lower() in _AFID_ABSENT:
+        return None
+    match = _AFID_VALUE_RE.search(cell)
+    if match is None:
+        raise ValueError(f"no AFID in {cell!r}")
+    return int(match.group(0))
+
 
 class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs]):
     """Class for collection of inband tool amd-smi data."""
 
     AMD_SMI_EXE = "amd-smi"
 
+    AMD_SMI_FALLBACK_PATHS: tuple[str, ...] = (
+        "/opt/rocm/bin/amd-smi",
+        "/opt/rocm-*/bin/amd-smi",
+        "/usr/local/bin/amd-smi",
+    )
+
     SUPPORTED_OS_FAMILY: set[OSFamily] = {OSFamily.LINUX}
 
     DATA_MODEL = AmdSmiDataModel
 
-    CMD_VERSION = "version --json"
-    CMD_LIST = "list --json"
-    CMD_PROCESS = "process --json"
-    CMD_PARTITION = "partition --json"
-    CMD_FIRMWARE = "firmware --json"
-    CMD_STATIC = "static -g all --json"
-    CMD_STATIC_GPU = "static -g {gpu_id} --json"
+    CMD_VERSION = "version"
+    CMD_LIST = "list"
+    CMD_PROCESS = "process"
+    CMD_PARTITION = "partition"
+    CMD_FIRMWARE = "firmware"
+    CMD_STATIC = "static -g all"
+    CMD_STATIC_GPU = "static -g {gpu_id}"
     CMD_TOPOLOGY = "topology"
     CMD_METRIC = "metric -g all"
     CMD_BAD_PAGES = "bad-pages"
@@ -102,15 +157,60 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
     CMD_XGMI_LINK = "xgmi -l"
     CMD_RAS = "ras --cper --folder={folder}"
     CMD_RAS_AFID = "ras --afid --cper-file {cper_file}"
+    CMD_FABRIC = "fabric"
+    CMD_NODE = "node"
+    CMD_METRIC_CPU = "metric --cpu all"
+    CMD_METRIC_CORE = "metric --core all"
+    CMD_CPU_DIMM_POW = "metric --cpu-dimm-pow-consumption {dimm_addr}"
+    CMD_CPU_DIMM_THERMAL = "metric --cpu-dimm-thermal-sensor {dimm_addr}"
+    CMD_CPU_DIMM_TEMP_RANGE_RATE = "metric --cpu-dimm-temp-range-rate {dimm_addr}"
+    CMD_CPU_SVI3_HOTTEST = "metric --cpu-svi3-vr-controller-temp 0"
+    CMD_CPU_SVI3_RAIL = "metric --cpu-svi3-vr-controller-temp 1 {rail_index}"
+    CMD_CPU_XGMI_BANDWIDTH = "metric --cpu-xgmi-bandwidth {bw} {link_id}"
+    CMD_CPU_IO_BANDWIDTH = "metric --cpu-io-bandwidth {bw} {link_id}"
+    CMD_CPU_LCLK_DPM_LEVEL = "metric --cpu-lclk-dpm-level {nbio_id}"
+    CPU_LINK_ID_CANDIDATES: tuple[str, ...] = (
+        "P2",
+        "P3",
+        "G0",
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+    )
+    CPU_XGMI_BW_VALUES: tuple[int, ...] = (1, 2, 4)
+    CPU_IO_BW_VALUES: tuple[int, ...] = (1,)
+    CPU_SVI3_RAIL_CANDIDATES: tuple[int, ...] = (0, 1, 2, 3, 4)
+    MAX_DIMM_ADDR = 24
+    MAX_NBIO_ID = 8
+    CPU_SEQUENTIAL_NA_GRACE = 2
 
     def _check_amdsmi_installed(self) -> bool:
         """Check if amd-smi is installed
+
+        When amd-smi is not on PATH, AMD_SMI_FALLBACK_PATHS is searched and AMD_SMI_EXE is
+        rebound on this instance to the resolved absolute path.
 
         Returns:
             bool: True if amd-smi is installed, False otherwise
         """
         cmd_ret = self._run_sut_cmd("which amd-smi")
-        return bool(cmd_ret.exit_code == 0 and "no amd-smi in" not in cmd_ret.stdout)
+        if cmd_ret.exit_code == 0 and "no amd-smi in" not in cmd_ret.stdout:
+            return True
+
+        # Some images omit /opt/rocm/bin from the non-interactive SSH PATH; left unquoted so
+        # the shell expands the versioned-install glob.
+        search_paths = " ".join(self.AMD_SMI_FALLBACK_PATHS)
+        cmd_ret = self._run_sut_cmd(f'for p in {search_paths}; do command -v "$p" && break; done')
+        resolved = cmd_ret.stdout.strip().splitlines()
+        if not resolved:
+            return False
+
+        self.AMD_SMI_EXE = resolved[0].strip()
+        return True
 
     def _run_amd_smi(self, cmd: str) -> Optional[str]:
         """Run amd-smi command
@@ -144,6 +244,7 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                         "command": cmd,
                         "exit_code": cmd_ret.exit_code,
                         "stderr": cmd_ret.stderr,
+                        "stdout": cmd_ret.stdout,
                     },
                     priority=EventPriority.WARNING,
                     console_log=True,
@@ -157,6 +258,7 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                         "command": cmd,
                         "exit_code": cmd_ret.exit_code,
                         "stderr": cmd_ret.stderr,
+                        "stdout": cmd_ret.stdout,
                     },
                     priority=EventPriority.ERROR,
                     console_log=True,
@@ -202,7 +304,8 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
         Returns:
             Optional[Union[dict, list[dict]]]: parsed JSON output or None on error
         """
-        cmd += " --json"
+        if "--json" not in cmd.split():
+            cmd += " --json"
         cmd_ret = self._run_amd_smi(cmd)
         if cmd_ret:
             try:
@@ -305,6 +408,28 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
         vu = self._valueunit(v, unit, required=True)
         assert vu is not None
         return vu
+
+    def _static_vram_size(self, vram: dict) -> Optional[ValueUnit]:
+        """Read VRAM capacity from current or older amd-smi static JSON.
+
+        Current amd-smi reports ``size: {value, unit}``. Older output reports
+        ``vram_size_mb`` as a number of megabytes.
+        """
+        raw_size = vram.get("size")
+        if isinstance(raw_size, dict):
+            value = raw_size.get("value")
+            if value in (None, "", "N/A"):
+                return None
+            unit = str(raw_size.get("unit") or "B")
+            return self._valueunit(value, unit)
+
+        if vram.get("vram_size_mb") is not None:
+            try:
+                nbytes = int(vram["vram_size_mb"]) * 1024 * 1024
+            except (TypeError, ValueError):
+                return None
+            return self._valueunit(nbytes, "B")
+        return None
 
     def _normalize(self, val: object, default: str = "unknown", slot_type: bool = False) -> str:
         """Normalize strings
@@ -449,6 +574,286 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
 
         return xgmi_metrics or [], xgmi_links or []
 
+    def get_fabric(self) -> List[Fabric]:
+        """Get fabric data from amd-smi fabric --json.
+
+        ``fabric_telemetry`` is not collected as the payload is very large.
+        """
+        ret = self._run_amd_smi_dict(self.CMD_FABRIC)
+        if ret is None:
+            return []
+        if isinstance(ret, dict) and "gpu_data" in ret:
+            ret = ret["gpu_data"]
+        data = ret if isinstance(ret, list) else [ret]
+
+        fabric_entries: List[dict] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            # each entry is {"gpu": <id>, "fabric": {...}}
+            entry = item.get("fabric") if isinstance(item.get("fabric"), dict) else item
+            if not isinstance(entry, dict):
+                continue
+            entry = {k: v for k, v in entry.items() if k != "fabric_telemetry"}
+            entry.setdefault("gpu", item.get("gpu", 0))
+            fabric_entries.append(entry)
+
+        built = self._build_amdsmi_sub_data(Fabric, fabric_entries)
+        return built if isinstance(built, list) else ([built] if built else [])
+
+    def get_node(self) -> List[NodeInfo]:
+        """Get node-level data from amd-smi node --json."""
+        ret = self._run_amd_smi_dict(self.CMD_NODE)
+        if ret is None:
+            return []
+        if isinstance(ret, dict) and "node_data" in ret:
+            ret = ret["node_data"]
+        data = ret if isinstance(ret, list) else [ret]
+        built = self._build_amdsmi_sub_data(NodeInfo, data)
+        return built if isinstance(built, list) else ([built] if built else [])
+
+    def get_cpu_metric(self) -> List[CpuMetric]:
+        """Get per-CPU-socket metrics from amd-smi metric --cpu all --json."""
+        ret = self._run_amd_smi_dict(self.CMD_METRIC_CPU)
+        if ret is None:
+            return []
+        if isinstance(ret, dict) and "cpu_data" in ret:
+            ret = ret["cpu_data"]
+        data = ret if isinstance(ret, list) else [ret]
+        built = self._build_amdsmi_sub_data(CpuMetric, data)
+        return built if isinstance(built, list) else ([built] if built else [])
+
+    def get_core_metric(self) -> List[CoreMetric]:
+        """Get per-core metrics from amd-smi metric --core all --json."""
+        ret = self._run_amd_smi_dict(self.CMD_METRIC_CORE)
+        if ret is None:
+            return []
+        if isinstance(ret, dict) and "core_data" in ret:
+            ret = ret["core_data"]
+        data = ret if isinstance(ret, list) else [ret]
+        built = self._build_amdsmi_sub_data(CoreMetric, data)
+        return built if isinstance(built, list) else ([built] if built else [])
+
+    def _amdsmi_cpu_entries(self, cmd: str) -> List[dict]:
+        """Run an amd-smi ``metric --cpu-*`` command and return its ``cpu_data`` list.
+
+        Returns an empty list on any hard failure so callers can treat "no
+        cpu_data at all" as a definitive stop signal.
+        """
+        ret = self._run_amd_smi_dict(cmd)
+        if not isinstance(ret, dict):
+            return []
+        data = ret.get("cpu_data")
+        return data if isinstance(data, list) else []
+
+    def _append_amdsmi_model(
+        self,
+        entries: list,
+        model_cls: type[BaseModel],
+        data: dict,
+        context: str,
+    ) -> None:
+        """Validate ``data`` against ``model_cls`` and append; log+skip on failure."""
+        try:
+            entries.append(model_cls.model_validate(data))
+        except ValidationError as err:
+            self._log_event(
+                category=EventCategory.APPLICATION,
+                description=f"Failed to build {model_cls.__name__} entry; skipping",
+                data={"errors": err.errors(include_url=False), "context": context},
+                priority=EventPriority.WARNING,
+            )
+
+    def _collect_cpu_sequential_metric(
+        self,
+        cmd_template: str,
+        path: tuple[str, ...],
+        model_cls: type[T],
+        max_value: int,
+        id_field: str,
+    ) -> list[T]:
+        """Probe a sequential CPU metric argument (DIMM_ADDR, NBIOID) per host.
+
+        Calls ``cmd_template`` for ``id_field`` values ``0, 1, 2, ...`` and
+        descends ``path`` into each returned ``cpu_data`` entry. Stops once
+        ``CPU_SEQUENTIAL_NA_GRACE`` consecutive values produce no dict at
+        ``path``, or immediately if the command itself hard-fails.
+        """
+        entries: list[T] = []
+        consecutive_na = 0
+        for value in range(max_value):
+            try:
+                cpu_entries = self._amdsmi_cpu_entries(cmd_template.format(**{id_field: value}))
+                if not cpu_entries:
+                    break
+            except Exception:
+                break
+
+            found_any = False
+            for cpu_entry in cpu_entries:
+                node: Any = cpu_entry
+                for key in path:
+                    node = node.get(key) if isinstance(node, dict) else None
+                if not isinstance(node, dict):
+                    continue
+                found_any = True
+                self._append_amdsmi_model(
+                    entries,
+                    model_cls,
+                    {"cpu": cpu_entry.get("cpu", 0), id_field: value, **node},
+                    context=f"{id_field}={value}",
+                )
+
+            if found_any:
+                consecutive_na = 0
+            else:
+                consecutive_na += 1
+                if consecutive_na >= self.CPU_SEQUENTIAL_NA_GRACE:
+                    break
+
+        return entries
+
+    def get_cpu_dimm_pow_consumption(self) -> List[CpuDimmPowConsumption]:
+        """Get per-DIMM power consumption from amd-smi metric --cpu-dimm-pow-consumption."""
+        return self._collect_cpu_sequential_metric(
+            self.CMD_CPU_DIMM_POW,
+            ("dimm_pow_consumption", "response"),
+            CpuDimmPowConsumption,
+            self.MAX_DIMM_ADDR,
+            "dimm_addr",
+        )
+
+    def get_cpu_dimm_thermal_sensor(self) -> List[CpuDimmThermalSensor]:
+        """Get per-DIMM thermal sensor data from amd-smi metric --cpu-dimm-thermal-sensor."""
+        return self._collect_cpu_sequential_metric(
+            self.CMD_CPU_DIMM_THERMAL,
+            ("dimm_thermal_sensor", "response"),
+            CpuDimmThermalSensor,
+            self.MAX_DIMM_ADDR,
+            "dimm_addr",
+        )
+
+    def get_cpu_dimm_temp_range_rate(self) -> List[CpuDimmTempRangeRate]:
+        """Get per-DIMM temp range/refresh rate from amd-smi metric --cpu-dimm-temp-range-rate."""
+        return self._collect_cpu_sequential_metric(
+            self.CMD_CPU_DIMM_TEMP_RANGE_RATE,
+            ("dimm_temp_range_rate", "response"),
+            CpuDimmTempRangeRate,
+            self.MAX_DIMM_ADDR,
+            "dimm_addr",
+        )
+
+    def get_cpu_lclk_dpm_level(self) -> List[CpuLclkDpmLevel]:
+        """Get per-NBIO LCLK DPM level range from amd-smi metric --cpu-lclk-dpm-level."""
+        return self._collect_cpu_sequential_metric(
+            self.CMD_CPU_LCLK_DPM_LEVEL,
+            ("socket_dpm", "dpml_level_range"),
+            CpuLclkDpmLevel,
+            self.MAX_NBIO_ID,
+            "nbio_id",
+        )
+
+    def get_cpu_svi3_vr_controller_temp(self) -> List[CpuSvi3VrControllerTemp]:
+        """Get SVI3 VR controller temp from amd-smi metric --cpu-svi3-vr-controller-temp.
+
+        Always probes the hottest-rail reading (TYPE=0, no rail index) plus
+        every documented individual rail (TYPE=1, RAIL_INDEX 0-4).
+        """
+        entries: List[CpuSvi3VrControllerTemp] = []
+        try:
+            for cpu_entry in self._amdsmi_cpu_entries(self.CMD_CPU_SVI3_HOTTEST):
+                group = cpu_entry.get("svi3_vr_controller_temp")
+                if isinstance(group, dict):
+                    self._append_amdsmi_model(
+                        entries,
+                        CpuSvi3VrControllerTemp,
+                        {
+                            "cpu": cpu_entry.get("cpu", 0),
+                            "rail_type": 0,
+                            "rail_index": None,
+                            **group,
+                        },
+                        context="rail_type=0",
+                    )
+
+            for rail_index in self.CPU_SVI3_RAIL_CANDIDATES:
+                cmd = self.CMD_CPU_SVI3_RAIL.format(rail_index=rail_index)
+                for cpu_entry in self._amdsmi_cpu_entries(cmd):
+                    group = cpu_entry.get("svi3_vr_controller_temp")
+                    if isinstance(group, dict):
+                        self._append_amdsmi_model(
+                            entries,
+                            CpuSvi3VrControllerTemp,
+                            {
+                                "cpu": cpu_entry.get("cpu", 0),
+                                "rail_type": 1,
+                                "rail_index": rail_index,
+                                **group,
+                            },
+                            context=f"rail_type=1 rail_index={rail_index}",
+                        )
+        except Exception as e:
+            self._log_event(
+                category=EventCategory.APPLICATION,
+                description="Failed to build CpuSvi3VrControllerTemp",
+                data={"exception": get_exception_traceback(e)},
+                priority=EventPriority.ERROR,
+            )
+        return entries
+
+    def get_cpu_xgmi_bandwidth(self) -> List[CpuXgmiBandwidth]:
+        """Get per-link XGMI bandwidth from amd-smi metric --cpu-xgmi-bandwidth.
+
+        Probes every candidate LINKID_NAME at every candidate XGMI_BW; gaps
+        are architectural, so every combination is kept.
+        """
+        entries: List[CpuXgmiBandwidth] = []
+        for bw in self.CPU_XGMI_BW_VALUES:
+            for link_id in self.CPU_LINK_ID_CANDIDATES:
+                cmd = self.CMD_CPU_XGMI_BANDWIDTH.format(bw=bw, link_id=link_id)
+                for cpu_entry in self._amdsmi_cpu_entries(cmd):
+                    group = cpu_entry.get("xgmi_bandwidth")
+                    if isinstance(group, dict):
+                        self._append_amdsmi_model(
+                            entries,
+                            CpuXgmiBandwidth,
+                            {
+                                "cpu": cpu_entry.get("cpu", 0),
+                                "xgmi_bw": bw,
+                                "link_id": link_id,
+                                **group,
+                            },
+                            context=f"xgmi_bw={bw} link_id={link_id}",
+                        )
+        return entries
+
+    def get_cpu_io_bandwidth(self) -> List[CpuIoBandwidth]:
+        """Get per-link IO bandwidth from amd-smi metric --cpu-io-bandwidth.
+
+        Same mechanism as ``get_cpu_xgmi_bandwidth``. valid link ids are not
+        assumed to match those found for xgmi-bandwidth, so this probes the
+        full candidate set independently.
+        """
+        entries: List[CpuIoBandwidth] = []
+        for bw in self.CPU_IO_BW_VALUES:
+            for link_id in self.CPU_LINK_ID_CANDIDATES:
+                cmd = self.CMD_CPU_IO_BANDWIDTH.format(bw=bw, link_id=link_id)
+                for cpu_entry in self._amdsmi_cpu_entries(cmd):
+                    group = cpu_entry.get("io_bandwidth")
+                    if isinstance(group, dict):
+                        self._append_amdsmi_model(
+                            entries,
+                            CpuIoBandwidth,
+                            {
+                                "cpu": cpu_entry.get("cpu", 0),
+                                "io_bw": bw,
+                                "link_id": link_id,
+                                **group,
+                            },
+                            context=f"io_bw={bw} link_id={link_id}",
+                        )
+        return entries
+
     def _get_amdsmi_data(
         self, args: Optional[AmdSmiCollectorArgs] = None
     ) -> Optional[AmdSmiDataModel]:
@@ -468,6 +873,17 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
             metric = self.get_metric()
             bad_pages = self.get_bad_pages()
             xgmi_metric, xgmi_link = self.get_xgmi_data()
+            fabric = self.get_fabric()
+            node = self.get_node()
+            cpu_metric = self.get_cpu_metric()
+            core_metric = self.get_core_metric()
+            cpu_dimm_pow_consumption = self.get_cpu_dimm_pow_consumption()
+            cpu_dimm_thermal_sensor = self.get_cpu_dimm_thermal_sensor()
+            cpu_dimm_temp_range_rate = self.get_cpu_dimm_temp_range_rate()
+            cpu_svi3_vr_controller_temp = self.get_cpu_svi3_vr_controller_temp()
+            cpu_xgmi_bandwidth = self.get_cpu_xgmi_bandwidth()
+            cpu_io_bandwidth = self.get_cpu_io_bandwidth()
+            cpu_lclk_dpm_level = self.get_cpu_lclk_dpm_level()
             cper_data, cper_afids = self.get_cper_data()
         except Exception as e:
             self._log_event(
@@ -494,6 +910,17 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 bad_pages=bad_pages or [],
                 xgmi_metric=xgmi_metric or [],
                 xgmi_link=xgmi_link or [],
+                fabric=fabric or [],
+                node=node or [],
+                cpu_metric=cpu_metric or [],
+                core_metric=core_metric or [],
+                cpu_dimm_pow_consumption=cpu_dimm_pow_consumption or [],
+                cpu_dimm_thermal_sensor=cpu_dimm_thermal_sensor or [],
+                cpu_dimm_temp_range_rate=cpu_dimm_temp_range_rate or [],
+                cpu_svi3_vr_controller_temp=cpu_svi3_vr_controller_temp or [],
+                cpu_xgmi_bandwidth=cpu_xgmi_bandwidth or [],
+                cpu_io_bandwidth=cpu_io_bandwidth or [],
+                cpu_lclk_dpm_level=cpu_lclk_dpm_level or [],
                 cper_data=cper_data,
                 cper_afids=cper_afids,
                 analysis_firmware_ids=fw_ids,
@@ -672,7 +1099,10 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 self._log_event(
                     category=EventCategory.APPLICATION,
                     description="Failed to build Processes",
-                    data={"errors": err.errors(include_url=False), "gpu_index": gpu_idx},
+                    data={
+                        "errors": err.errors(include_url=False),
+                        "gpu_index": gpu_idx,
+                    },
                     priority=EventPriority.WARNING,
                 )
 
@@ -803,7 +1233,10 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 self._log_event(
                     category=EventCategory.APPLICATION,
                     description="Failed to build Fw",
-                    data={"errors": err.errors(include_url=False), "gpu_index": gpu_idx},
+                    data={
+                        "errors": err.errors(include_url=False),
+                        "gpu_index": gpu_idx,
+                    },
                     priority=EventPriority.WARNING,
                 )
 
@@ -940,7 +1373,13 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 )
 
             # NUMA
-            numa_node = int(numa.get("node", 0) or 0)
+            numa_node_raw = numa.get("node")
+            if numa_node_raw in (None, "", "N/A"):
+                numa_node: Union[int, str] = "N/A"
+            elif isinstance(numa_node_raw, str):
+                numa_node = numa_node_raw
+            else:
+                numa_node = int(numa_node_raw) if numa_node_raw is not None else "N/A"
             affinity_raw = numa.get("affinity")
             if affinity_raw in (None, "", "N/A"):
                 affinity_val: Union[int, str] = "N/A"
@@ -955,17 +1394,10 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
             vram_type = str(vram.get("vram_type", "") or "unknown")
             vram_vendor = vram.get("vram_vendor")
             vram_bits = vram.get("vram_bit_width")
-            vram_size_b: Optional[int] = None
-            if vram.get("vram_size_mb") is not None:
-                try:
-                    vram_size_b = int(vram["vram_size_mb"]) * 1024 * 1024
-                except Exception:
-                    vram_size_b = None
-
             vram_model = StaticVram(
                 type=vram_type,
                 vendor=None if vram_vendor in (None, "", "N/A") else str(vram_vendor),
-                size=self._valueunit(vram_size_b, "B"),
+                size=self._static_vram_size(vram),
                 bit_width=self._valueunit(vram_bits, "bit"),
                 max_bandwidth=None,
             )
@@ -1013,7 +1445,10 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 self._log_event(
                     category=EventCategory.APPLICATION,
                     description="Failed to build AmdSmiStatic",
-                    data={"errors": err.errors(include_url=False), "gpu_index": gpu_idx},
+                    data={
+                        "errors": err.errors(include_url=False),
+                        "gpu_index": gpu_idx,
+                    },
                     priority=EventPriority.WARNING,
                 )
 
@@ -1414,7 +1849,10 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
             )
             # Load the tar files
             cper_zip = self._read_sut_file(
-                f"{AMD_SMI_CPER_FOLDER}.tar.gz", encoding=None, strip=False, log_artifact=True
+                f"{AMD_SMI_CPER_FOLDER}.tar.gz",
+                encoding=None,
+                strip=False,
+                log_artifact=True,
             )
             # Since encoding=None, this returns BinaryFileArtifact which has contents: bytes
             if hasattr(cper_zip, "contents"):
@@ -1436,7 +1874,10 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                             else:
                                 file_content_bytes = b""
                             cper_data.append(
-                                FileModel(file_contents=file_content_bytes, file_name=member.name)
+                                FileModel(
+                                    file_contents=file_content_bytes,
+                                    file_name=member.name,
+                                )
                             )
 
                             cper_file_path = f"{AMD_SMI_CPER_FOLDER}/{member.name}"
@@ -1502,15 +1943,7 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
             return None
 
         try:
-            afid = int(result.strip())
-            self._log_event(
-                category=EventCategory.APPLICATION,
-                description=f"Successfully retrieved AFID from CPER file: {cper_file_path}",
-                data={"afid": afid, "cper_file": cper_file_path},
-                priority=EventPriority.INFO,
-                console_log=True,
-            )
-            return afid
+            afid = _parse_afid_output(result)
         except ValueError:
             self._log_event(
                 category=EventCategory.APPLICATION,
@@ -1520,6 +1953,23 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 console_log=True,
             )
             return None
+        if afid is None:
+            self._log_event(
+                category=EventCategory.APPLICATION,
+                description=f"No AFID reported for CPER file: {cper_file_path}",
+                data={"output": result, "cper_file": cper_file_path},
+                priority=EventPriority.INFO,
+                console_log=True,
+            )
+            return None
+        self._log_event(
+            category=EventCategory.APPLICATION,
+            description=f"Successfully retrieved AFID from CPER file: {cper_file_path}",
+            data={"afid": afid, "cper_file": cper_file_path},
+            priority=EventPriority.INFO,
+            console_log=True,
+        )
+        return afid
 
     def collect_data(
         self,

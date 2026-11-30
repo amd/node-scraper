@@ -2,18 +2,26 @@ repos:
   - repo: local
     hooks:
       - id: plugin-convention-warnings
-        name: plugin convention warnings (non-blocking)
+        name: plugin convention checks
         entry: python3 .github/scripts/plugin_convention_warnings.py
         language: system
         pass_filenames: false
         always_run: true
         verbose: true
+      - id: shell-quote-check
+        name: shell_quote check for user-controlled shell command values (blocking)
+        entry: python3 .github/scripts/plugin_convention_warnings.py --mode shell-quote
+        language: system
+        pass_filenames: false
+        files: ^(nodescraper/plugins/.*\.py|\.github/scripts/plugin_convention_warnings\.py)$
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
       - id: check-yaml
       - id: end-of-file-fixer
       - id: trailing-whitespace
+      - id: mixed-line-ending
+        args: [--fix=lf]
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.11.6
     hooks:

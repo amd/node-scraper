@@ -46,9 +46,10 @@ from nodescraper.models import (
     SystemInfo,
     TaskResult,
 )
-from nodescraper.utils import pascal_to_snake
+from nodescraper.taskresulthooks.filesystemloghook import hooks_for_fixed_directory
+from nodescraper.utils import resolve_log_dir_name
 
-from .connectionmanager import TConnectArg, TConnectionManager
+from .connectionmanager import ConnectionManager, TConnectArg, TConnectionManager
 from .task import SystemCompatibilityError
 from .taskresulthook import TaskResultHook
 
@@ -63,6 +64,9 @@ CollectorArgsClasses = Union[
     dict[str, Type[CollectorArgs]],
 ]
 
+NO_TASK_STR = "No {task_name} configured for {plugin_name}"
+TASK_NOT_RAN_STR = "Data {task_name} not ran for {plugin_name}"
+
 
 class DataPlugin(
     PluginInterface,
@@ -73,6 +77,8 @@ class DataPlugin(
     DATA_MODEL: Type[TDataModel]
 
     CONNECTION_TYPE: Optional[Type[TConnectionManager]]
+
+    FALLBACK_CONNECTION_TYPE: Optional[Type[ConnectionManager]] = None
 
     COLLECTOR: Optional[CollectorClasses] = None
 
@@ -94,6 +100,19 @@ class DataPlugin(
         session_id: Optional[str] = None,
         **kwargs,
     ):
+        """_summary_
+
+        Args:
+            system_info (Optional[SystemInfo], optional): system info object. Defaults to None.
+            logger (Optional[logging.Logger], optional): python logger instance. Defaults to None.
+            connection_manager (Optional[TConnectionManager], optional): connection manager instance. Defaults to None.
+            connection_args (Optional[Union[TConnectArg  , dict]], optional): connection args. Defaults to None.
+            task_result_hooks (Optional[list[TaskResultHook]], optional): list of task result hooks. Defaults to None.
+            log_path (Optional[str], optional): path for file system logs. Defaults to None.
+            event_reporter (str, optional): Reporter string stored on emitted events. Defaults to DEFAULT_EVENT_REPORTER.
+            session_id (Optional[str], optional): session identifier. Defaults to None.
+            kwargs (optional): additional keyword arguments. These given to the baseclass as well.
+        """
         super().__init__(
             system_info,
             logger,
@@ -106,13 +125,26 @@ class DataPlugin(
             **kwargs,
         )
         self._validate_class_var()
+        collector = self.get_collector_classes()
         self.collection_result: TaskResult = TaskResult(
             status=ExecutionStatus.NOT_RAN,
-            message=f"Data collection not ran for {self.__class__.__name__}",
+            message=(
+                TASK_NOT_RAN_STR.format(task_name="collection", plugin_name=self.__class__.__name__)
+                if collector
+                else NO_TASK_STR.format(task_name="collection", plugin_name=self.__class__.__name__)
+            ),
+            parent=self.__class__.__name__,
+            task=collector[0].__name__ if collector else None,
         )
         self.analysis_result: TaskResult = TaskResult(
             status=ExecutionStatus.NOT_RAN,
-            message=f"Data analysis not ran for {self.__class__.__name__}",
+            message=(
+                TASK_NOT_RAN_STR.format(task_name="analysis", plugin_name=self.__class__.__name__)
+                if self.ANALYZER is not None
+                else NO_TASK_STR.format(task_name="analysis", plugin_name=self.__class__.__name__)
+            ),
+            parent=self.__class__.__name__,
+            task=self.ANALYZER.__name__ if self.ANALYZER is not None else None,
         )
         self._data: Optional[TDataModel] = None
 
@@ -125,6 +157,23 @@ class DataPlugin(
         if isinstance(collector, (tuple, list)):
             return tuple(collector)
         return (collector,)
+
+    def _connection_manager_hooks(self) -> list[TaskResultHook]:
+        """Hooks for a connection manager created by this plugin.
+
+        Its result is saved in ``<log_path>/<plugin>/<primary collector>/connection`` so it is kept
+        apart from the collector's own result and events files.
+        """
+        if not self.log_path:
+            return self.task_result_hooks
+        parts = [resolve_log_dir_name(self.__class__.__name__)]
+        collectors = self.get_collector_classes()
+        if collectors:
+            parts.append(resolve_log_dir_name(collectors[0].__name__))
+        parts.append("connection")
+        return hooks_for_fixed_directory(
+            self.task_result_hooks, str(Path(self.log_path).joinpath(*parts))
+        )
 
     @classmethod
     def _collector_args_class(
@@ -279,7 +328,7 @@ class DataPlugin(
         if isinstance(data, (str, dict)):
             self._data = self.DATA_MODEL.import_model(data)
         elif not isinstance(data, self.DATA_MODEL):
-            raise ValueError(f"data is invalid type, expected {self.DATA_MODEL.__class__.__name__}")
+            raise ValueError(f"data is invalid type, expected {self.DATA_MODEL.__name__}")
         else:
             self._data = data
 
@@ -289,15 +338,22 @@ class DataPlugin(
         system_interaction_level: Optional[
             Union[SystemInteractionLevel, str]
         ] = SystemInteractionLevel.INTERACTIVE,
-        preserve_connection: bool = False,
+        preserve_connection: bool = True,
         collection_args: Optional[TCollectArg] = None,
     ) -> TaskResult:
         """Run data collector task
 
+        A connection manager created by this plugin is always closed (and its result saved) when
+        collection finishes. A connection manager passed in by the caller is left open by default
+        so the caller, who owns it, can reuse it across plugins and close it when done; pass
+        ``preserve_connection=False`` to have the plugin close it after this collection.
+
         Args:
             max_event_priority_level (Union[EventPriority, str], optional): priority limit for events. Defaults to EventPriority.CRITICAL.
             system_interaction_level (Union[SystemInteractionLevel, str], optional): system interaction level. Defaults to SystemInteractionLevel.INTERACTIVE.
-            preserve_connection (bool, optional): whether we should close the connection after data collection. Defaults to False.
+            preserve_connection (bool, optional): keep a connection manager passed in by the caller open after
+                collection. Set False to close it. Has no effect on a manager the plugin created itself,
+                which is always closed. Defaults to True.
             collection_args (Optional[TCollectArg], optional): args for data collection (validated model). Defaults to None.
 
         Returns:
@@ -313,37 +369,53 @@ class DataPlugin(
             return self.collection_result
 
         primary_collector = collector_classes[0]
+        fallback_manager: Optional[ConnectionManager] = None
 
         try:
             if not self.connection_manager:
                 if not self.CONNECTION_TYPE:
-                    self.collection_result = TaskResult(
+                    return TaskResult(
                         task=primary_collector.__name__,
                         parent=self.__class__.__name__,
                         status=ExecutionStatus.NOT_RAN,
                         message=f"No connection manager type provided for {self.__class__.__name__}",
                     )
-                    return self.collection_result
                 self.logger.info("No connection manager provide, initializing connection manager")
+                self._owns_connection_manager = True
                 self.connection_manager = self.CONNECTION_TYPE(
                     system_info=self.system_info.model_copy(),
                     logger=self.logger,
                     parent=self.__class__.__name__,
-                    task_result_hooks=self.task_result_hooks,
+                    task_result_hooks=self._connection_manager_hooks(),
                     event_reporter=self.event_reporter,
                     session_id=self.session_id,
                 )
 
+            # Connect if never attempted or previously connected then disconnected;
+            # If the connection instance has previously been known to be in a failed Status
+            # then it should not attempt to reconnect automatically.
             if (
                 not self.connection_manager.connection
-                and self.connection_manager.result.status == ExecutionStatus.UNSET
+                and self.connection_manager.result.status
+                in (
+                    ExecutionStatus.UNSET,
+                    ExecutionStatus.OK,
+                    ExecutionStatus.WARNING,
+                )
             ):
+                # Set the parent to us
+                self.connection_manager.parent = self.__class__.__name__
                 self.connection_manager.connect()
+
+            active_manager: ConnectionManager = self.connection_manager
+            fallback_manager = self._open_fallback_connection(active_manager)
+            if fallback_manager is not None:
+                active_manager = fallback_manager
 
             # Proceed as long as a connection was established.
             if (
-                self.connection_manager.connection is None
-                or self.connection_manager.result.status >= ExecutionStatus.ERROR
+                active_manager.connection is None
+                or active_manager.result.status >= ExecutionStatus.ERROR
             ):
                 self.collection_result = TaskResult(
                     task=primary_collector.__name__,
@@ -357,15 +429,25 @@ class DataPlugin(
 
                 for collector_cls in collector_classes:
                     collector_args = self._resolve_collector_args(collector_cls, collection_args)
-                    collection_task = collector_cls(
+                    collector_log_path = None
+                    if self.log_path:
+                        # Place the log path of the connection in the collector's directory
+                        _log_path = (
+                            Path(self.log_path)
+                            / resolve_log_dir_name(self.__class__.__name__)
+                            / resolve_log_dir_name(collector_cls.__name__)
+                        )
+                        _log_path.mkdir(parents=True, exist_ok=True)
+                        collector_log_path = str(_log_path)
+                    collection_task: DataCollector[Any, Any, Any] = collector_cls(
                         system_info=self.system_info.model_copy(),
                         logger=self.logger,
                         system_interaction_level=system_interaction_level,
-                        connection=self.connection_manager.connection,
+                        connection=active_manager.connection,
                         max_event_priority_level=max_event_priority_level,
                         parent=self.__class__.__name__,
                         task_result_hooks=self.task_result_hooks,
-                        log_path=self.log_path,
+                        log_path=collector_log_path,
                         event_reporter=self.event_reporter,
                         session_id=self.session_id,
                     )
@@ -398,10 +480,54 @@ class DataPlugin(
                 message=f"Unhandled exception running data collector: {str(e)}",
             )
         finally:
-            if not preserve_connection and self.connection_manager:
-                self.connection_manager.disconnect()
+            if fallback_manager is not None:
+                fallback_manager.safe_disconnect()
+            if self.connection_manager and (
+                self._owns_connection_manager or not preserve_connection
+            ):
+                self.connection_manager.safe_disconnect()
 
         return self.collection_result
+
+    def _open_fallback_connection(self, primary: ConnectionManager) -> Optional[ConnectionManager]:
+        """Open FALLBACK_CONNECTION_TYPE when the primary connection did not come up.
+
+        Args:
+            primary (ConnectionManager): connection manager that was tried first
+
+        Returns:
+            Optional[ConnectionManager]: connected fallback manager, or None when there is
+            no fallback or the fallback also failed
+        """
+        fallback_cls = self.FALLBACK_CONNECTION_TYPE
+        if fallback_cls is None or primary.connection_args is None:
+            return None
+        if primary.connection is not None and primary.result.status < ExecutionStatus.ERROR:
+            return None
+
+        self.logger.warning(
+            "%s did not connect; trying %s",
+            type(primary).__name__,
+            fallback_cls.__name__,
+        )
+        fallback = fallback_cls(
+            system_info=self.system_info.model_copy(),
+            logger=self.logger,
+            connection_args=primary.connection_args,
+            parent=self.__class__.__name__,
+            task_result_hooks=self._connection_manager_hooks(),
+            event_reporter=self.event_reporter,
+            session_id=self.session_id,
+        )
+        fallback.connect()
+        if fallback.connection is None or fallback.result.status >= ExecutionStatus.ERROR:
+            fallback.safe_disconnect()
+            return None
+        primary.result.message = (
+            f"{primary.result.message or 'Connection failed'}"
+            f" (fell back to {fallback_cls.__name__}: OK)"
+        )
+        return fallback
 
     def analyze(
         self,
@@ -460,6 +586,15 @@ class DataPlugin(
         self.analysis_result = analyzer_task.analyze_data(self.data, analysis_args)
         return self.analysis_result
 
+    def _get_connection_result(self) -> Optional[TaskResult]:
+        """Snapshot of the connection result, or None if no connection was initiated."""
+        if self.connection_manager is None:
+            return None
+        result = self.connection_manager.result
+        if result is None or result.status == ExecutionStatus.UNSET:
+            return None
+        return result.model_copy(deep=True)
+
     def run(
         self,
         collection: Annotated[
@@ -475,7 +610,7 @@ class DataPlugin(
             Union[SystemInteractionLevel, str],
             "System interaction level (e.g. PASSIVE, INTERACTIVE, DISRUPTIVE).",
         ] = SystemInteractionLevel.INTERACTIVE,
-        preserve_connection: bool = False,
+        preserve_connection: bool = True,
         data: Annotated[
             Optional[Union[str, dict, TDataModel]],
             Field(
@@ -495,7 +630,8 @@ class DataPlugin(
             analysis (bool, optional): Enable data analysis. Defaults to True.
             max_event_priority_level (Union[EventPriority, str], optional): Max priority level to assign to events. Defaults to EventPriority.CRITICAL.
             system_interaction_level (Union[SystemInteractionLevel, str], optional): System interaction level. Defaults to SystemInteractionLevel.INTERACTIVE.
-            preserve_connection (bool, optional): Whether to close the connection when data collection is complete. Defaults to False.
+            preserve_connection (bool, optional): Keep a connection manager passed in by the caller open after collection.
+                Set False to close it. A manager the plugin created itself is always closed. Defaults to True.
             data (Optional[Union[str, dict, TDataModel]], optional): Input data. Defaults to None.
             collection_args (Optional[Union[TCollectArg  , dict]], optional): Arguments for data collection. Defaults to None.
             analysis_args (Optional[Union[TAnalyzeArg  , dict]], optional): Arguments for data analysis. Defaults to None.
@@ -508,8 +644,8 @@ class DataPlugin(
             self.collect(
                 max_event_priority_level=max_event_priority_level,
                 system_interaction_level=system_interaction_level,
-                collection_args=collection_args,
                 preserve_connection=preserve_connection,
+                collection_args=collection_args,
             )
 
         if analysis:
@@ -520,6 +656,10 @@ class DataPlugin(
             )
 
         status = max(self.collection_result.status, self.analysis_result.status)
+        collection_message = self.collection_result.message or ""
+        show_targets = bool(
+            self.collection_result.details.get("per_target_messages") and collection_message
+        )
 
         message = ""
         if status == ExecutionStatus.NOT_RAN:
@@ -530,11 +670,19 @@ class DataPlugin(
             ExecutionStatus.WARNING,
         ]:
             failure_parts: list[str] = []
+            if show_targets and self.collection_result.status == ExecutionStatus.OK:
+                failure_parts.append(collection_message)
             for label, task_result in (
                 ("Collection", self.collection_result),
                 ("Analysis", self.analysis_result),
             ):
-                if task_result.status == ExecutionStatus.WARNING:
+                if (
+                    show_targets
+                    and label == "Collection"
+                    and task_result.status == ExecutionStatus.WARNING
+                ):
+                    failure_parts.append(collection_message)
+                elif task_result.status == ExecutionStatus.WARNING:
                     failure_parts.append(f"{label} warning: {task_result.message}")
                 elif task_result.status in (
                     ExecutionStatus.ERROR,
@@ -542,6 +690,8 @@ class DataPlugin(
                 ):
                     failure_parts.append(f"{label} error: {task_result.message}")
             message = "; ".join(failure_parts)
+        elif show_targets:
+            message = collection_message
         else:
             message = "Plugin tasks completed successfully"
 
@@ -553,6 +703,7 @@ class DataPlugin(
                 system_data=self.data,
                 collection_result=self.collection_result,
                 analysis_result=self.analysis_result,
+                connection_result=self._get_connection_result(),
             ),
         )
 
@@ -572,30 +723,64 @@ class DataPlugin(
         data_model_cls = getattr(cls, "DATA_MODEL", None)
         if not data_model_cls:
             return None
+        plugin_dir = resolve_log_dir_name(cls.__name__)
+        plugin_roots = [
+            entry
+            for entry in os.listdir(run_path)
+            if entry == plugin_dir or entry.startswith(plugin_dir + "[")
+        ]
         for collector_cls in cls.get_collector_classes():
-            collector_dir = os.path.join(
-                run_path,
-                pascal_to_snake(cls.__name__),
-                pascal_to_snake(collector_cls.__name__),
-            )
-            if not os.path.isdir(collector_dir):
-                continue
-            result_path = os.path.join(collector_dir, "result.json")
+            collector_name = resolve_log_dir_name(collector_cls.__name__)
+            for plugin_root in plugin_roots:
+                collector_dir = os.path.join(run_path, plugin_root, collector_name)
+                found = cls._datamodel_file_in_collector_tree(
+                    collector_dir, data_model_cls.__name__
+                )
+                if found:
+                    return found
+        return None
+
+    @classmethod
+    def _datamodel_file_in_collector_tree(
+        cls, collector_dir: str, data_model_name: str
+    ) -> Optional[str]:
+        """Return a datamodel file in a collector directory or one target subdirectory.
+
+        Args:
+            collector_dir: Plugin collector directory, which may contain target folders.
+            data_model_name: DATA_MODEL class name used to match the JSON file.
+
+        Returns:
+            Optional[str]: Absolute path to the datamodel file, or None.
+        """
+        if not os.path.isdir(collector_dir):
+            return None
+        search_dirs = [collector_dir]
+        search_dirs.extend(
+            os.path.join(collector_dir, child)
+            for child in sorted(os.listdir(collector_dir))
+            if os.path.isdir(os.path.join(collector_dir, child))
+        )
+        want_json = data_model_name.lower() + ".json"
+        for search_dir in search_dirs:
+            result_path = os.path.join(search_dir, "result.json")
             if not os.path.isfile(result_path):
                 continue
-            try:
-                res_payload = json.loads(Path(result_path).read_text(encoding="utf-8"))
-                if res_payload.get("parent") != cls.__name__:
+            if search_dir == collector_dir:
+                try:
+                    res_payload = json.loads(Path(result_path).read_text(encoding="utf-8"))
+                    parent = res_payload.get("parent") or ""
+                    if parent != cls.__name__ and not str(parent).startswith(cls.__name__ + "["):
+                        continue
+                except (json.JSONDecodeError, OSError):
                     continue
-            except (json.JSONDecodeError, OSError):
-                continue
-            want_json = data_model_cls.__name__.lower() + ".json"
-            for fname in os.listdir(collector_dir):
+            for fname in os.listdir(search_dir):
                 low = fname.lower()
-                if low.endswith("datamodel.json") or low == want_json:
-                    return os.path.join(collector_dir, fname)
-                if low.endswith(".log"):
-                    return os.path.join(collector_dir, fname)
+                if low.endswith(f"{data_model_name.lower()}.json") or low == want_json:
+                    return os.path.join(search_dir, fname)
+            for fname in os.listdir(search_dir):
+                if fname.lower().endswith(".log"):
+                    return os.path.join(search_dir, fname)
         return None
 
     @classmethod

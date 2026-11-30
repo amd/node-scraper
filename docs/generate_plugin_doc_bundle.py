@@ -51,6 +51,20 @@ PLUGIN_MODULE_PREFIX = f"{PACKAGE_PLUGINS_ROOT}."
 DEFAULT_PACKAGES = (PACKAGE_PLUGINS_ROOT,)
 # OOB plugin stubs with no concrete COLLECTOR/ANALYZER; document subclasses only.
 PLUGIN_DOC_IGNORE_CLASSES = frozenset({"ServiceabilityPluginBase"})
+IB_CONNECTION_TYPE_NAMES = frozenset({"InBandConnectionManager"})
+OOB_CONNECTION_TYPE_NAMES = frozenset(
+    {
+        "RedfishConnectionManager",
+        "RedfishSshProxyConnectionManager",
+        "AmcInBandConnectionManager",
+        "AmcShellHopConnectionManager",
+        "OobRestConnectionManager",
+        "OobSshConnectionManager",
+    }
+)
+SECTION_IB = "ib"
+SECTION_OOB = "oob"
+SECTION_OTHER = "other"
 
 
 def get_attr(obj: Any, name: str, default: Any = None) -> Any:
@@ -197,6 +211,56 @@ def find_oob_plugin_bases() -> tuple[type, ...]:
     return tuple(bases)
 
 
+def find_data_plugin_base() -> type:
+    """Return the DataPlugin base class that every documented plugin derives from.
+
+    Returns:
+        type: DataPlugin class
+    """
+    interfaces_mod = importlib.import_module("nodescraper.interfaces")
+    return get_attr(interfaces_mod, "DataPlugin")
+
+
+def _connection_type_names(plugin_cls: type) -> set[str]:
+    """Names of the primary and fallback connection managers declared on a plugin.
+
+    Args:
+        plugin_cls (type): plugin class to inspect
+
+    Returns:
+        set[str]: connection manager class names
+    """
+    names: set[str] = set()
+    for attr in ("CONNECTION_TYPE", "FALLBACK_CONNECTION_TYPE"):
+        conn = get_attr(plugin_cls, attr, None)
+        if inspect.isclass(conn):
+            names.add(conn.__name__)
+    return names
+
+
+def plugin_doc_section(plugin_cls: type, inband_base: type, oob_bases: Iterable[type]) -> str:
+    """Pick the doc table for a plugin from its base class, then its connection managers.
+
+    Args:
+        plugin_cls (type): plugin class to classify
+        inband_base (type): InBandDataPlugin base class
+        oob_bases (Iterable[type]): out-of-band plugin base classes
+
+    Returns:
+        str: SECTION_IB, SECTION_OOB or SECTION_OTHER
+    """
+    if issubclass(plugin_cls, inband_base):
+        return SECTION_IB
+    if any(issubclass(plugin_cls, base) for base in oob_bases):
+        return SECTION_OOB
+    names = _connection_type_names(plugin_cls)
+    if names & OOB_CONNECTION_TYPE_NAMES:
+        return SECTION_OOB
+    if names & IB_CONNECTION_TYPE_NAMES:
+        return SECTION_IB
+    return SECTION_OTHER
+
+
 def is_concrete_plugin_class(cls: type) -> bool:
     if not inspect.isclass(cls):
         return False
@@ -212,9 +276,12 @@ def all_subclasses_union(bases: Iterable[type]) -> set[type]:
 
 
 def all_subclasses_single(cls: type) -> set[type]:
-    seen, out, work = set(), set(), [cls]
+    seen: set[type] = set()
+    out: set[type] = set()
+    work: list[type] = [cls]
     while work:
         parent = work.pop()
+        sub: type
         for sub in parent.__subclasses__():
             if sub not in seen:
                 seen.add(sub)
@@ -812,21 +879,28 @@ def render_analyzer_args_section(args_cls: type, link_base: str, rel_root: Optio
     return s
 
 
-# Markers in README.md that bracket the node-scraper -h block (HTML comments, not rendered).
+# Markers in docs/cli.md that bracket the node-scraper -h block (HTML comments, not rendered).
 README_HELP_BLOCK_START = "<!-- node-scraper -h start -->"
 README_HELP_BLOCK_END = "<!-- node-scraper -h end -->"
 
 
 def update_readme_help(readme_path: Path) -> bool:
+    """Replace the node-scraper -h block in the CLI doc.
+
+    Args:
+        readme_path (Path): markdown file that contains the help markers
+
+    Returns:
+        bool: True when the block was rewritten
     """
-    Update the node-scraper -h output block in README.md.
-    The block must be wrapped with <!-- node-scraper -h start --> and <!-- node-scraper -h end -->.
-    """
+    repo_root = readme_path.parent
+    if not (repo_root / "nodescraper").is_dir():
+        repo_root = readme_path.parent.parent
     result = subprocess.run(
         [sys.executable, "-m", "nodescraper.cli.cli", "-h"],
         capture_output=True,
         text=True,
-        cwd=readme_path.parent,
+        cwd=repo_root,
     )
     if result.returncode != 0:
         return False
@@ -878,12 +952,12 @@ def main():
     ap.add_argument(
         "--update-readme-help",
         action="store_true",
-        help="Update the node-scraper -h output block in README.md (run from repo root or with correct cwd)",
+        help="Update the node-scraper -h output block in docs/cli.md",
     )
     ap.add_argument(
         "--readme",
         default=None,
-        help="Path to README.md (default: README.md in current working directory)",
+        help="Path to the markdown file that holds the -h block (default: docs/cli.md)",
     )
     ap.add_argument(
         "--strict-plugin-doc-coverage",
@@ -918,18 +992,17 @@ def main():
     inband_base = find_inband_plugin_base()
     oob_bases = find_oob_plugin_bases()
 
-    ib_plugins = sorted(
-        plugins_for_package_prefix((inband_base,), PLUGIN_MODULE_PREFIX),
-        key=lambda c: f"{c.__module__}.{c.__name__}".lower(),
-    )
-    oob_plugins = sorted(
-        plugins_for_package_prefix(oob_bases, PLUGIN_MODULE_PREFIX),
-        key=lambda c: f"{c.__module__}.{c.__name__}".lower(),
-    )
     plugins = sorted(
-        set(ib_plugins) | set(oob_plugins),
+        plugins_for_package_prefix((find_data_plugin_base(),), PLUGIN_MODULE_PREFIX),
         key=lambda c: f"{c.__module__}.{c.__name__}".lower(),
     )
+    ib_plugins = [p for p in plugins if plugin_doc_section(p, inband_base, oob_bases) == SECTION_IB]
+    oob_plugins = [
+        p for p in plugins if plugin_doc_section(p, inband_base, oob_bases) == SECTION_OOB
+    ]
+    other_plugins = [
+        p for p in plugins if plugin_doc_section(p, inband_base, oob_bases) == SECTION_OTHER
+    ]
 
     coverage_msgs = collect_plugin_doc_table_coverage_messages(plugins)
     emit_plugin_doc_coverage_warnings(coverage_msgs, strict=args.strict_plugin_doc_coverage)
@@ -972,6 +1045,9 @@ def main():
     out.append(render_table(headers, ib_rows))
     out.append(md_header("OOB plugins", 1))
     out.append(render_table(headers, oob_rows))
+    if other_plugins:
+        out.append(md_header("Other Plugins", 1))
+        out.append(render_table(headers, generate_plugin_table_rows(other_plugins)))
 
     if collectors:
         out.append(md_header("Collectors", 1))
@@ -1001,9 +1077,9 @@ def main():
     output_path.write_text("".join(out), encoding="utf-8")
 
     if args.update_readme_help:
-        readme_path = Path(args.readme) if args.readme else Path.cwd() / "README.md"
-        if not readme_path.is_file():
-            readme_path = Path(__file__).resolve().parent.parent / "README.md"
+        readme_path = (
+            Path(args.readme) if args.readme else Path(__file__).resolve().parent / "cli.md"
+        )
         if readme_path.is_file():
             if update_readme_help(readme_path):
                 print(f"Updated node-scraper -h block in {readme_path}")  # noqa: T201

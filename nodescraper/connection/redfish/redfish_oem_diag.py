@@ -32,12 +32,15 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from requests import Response
 from requests.status_codes import codes
 
 from nodescraper.enums import TaskState
 
-from .redfish_connection import RedfishConnection, RedfishConnectionError
+from .redfish_connection import (
+    RedfishConnection,
+    RedfishConnectionError,
+    RedfishHttpResponse,
+)
 from .redfish_constants import RF_ODATA_ID
 from .redfish_path import RedfishPath
 
@@ -76,6 +79,9 @@ RF_ANNOTATION_ALLOWABLE = f"{OEM_DIAGNOSTIC_DATA_TYPE_PARAM}@{REDFISH_ANNOTATION
 
 # Default max wait for BMC task (seconds)
 DEFAULT_TASK_TIMEOUT_S = 1800
+
+_TASK_PURGED_PREFIX = "Task purged"
+_MAX_404_RETRIES = 3
 
 
 def get_oem_diagnostic_allowable_values(
@@ -167,12 +173,255 @@ def _get_task_monitor_uri(body: dict, conn: RedfishConnection) -> Optional[str]:
     return None
 
 
+def _task_resource_path(path: str) -> Optional[str]:
+    """Return a TaskService/Tasks path when path is a Task member, else None.
+
+    Args:
+        path: Absolute or relative Redfish URI.
+
+    Returns:
+        Normalized Task path, or None.
+    """
+    stripped = path.strip().lstrip("/")
+    if "TaskService/Tasks/" in stripped and "TaskMonitors" not in stripped:
+        return stripped
+    return None
+
+
+def _poll_task_resource(
+    conn: RedfishConnection,
+    task_path: str,
+    timeout_s: int,
+    sleep_s: int,
+) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """GET a Task resource until TaskState is Completed or a terminal failure.
+
+    Args:
+        conn: Redfish connection.
+        task_path: Path to a TaskService/Tasks member.
+        timeout_s: Max seconds to wait.
+        sleep_s: Seconds between GETs.
+
+    Returns:
+        (task JSON, None) on success, or (None, error).
+    """
+    start = time.time()
+    interval = max(int(sleep_s), 1)
+    consecutive_404 = 0
+    while True:
+        if time.time() - start > timeout_s:
+            return None, f"Task did not complete within {timeout_s}s"
+        try:
+            poll_resp = conn.get_response(task_path)
+        except RedfishConnectionError as exc:
+            return None, str(exc)
+        if poll_resp.status_code == codes.ok:
+            consecutive_404 = 0
+            try:
+                body = poll_resp.json()
+            except Exception:
+                body = {}
+            if isinstance(body, dict):
+                state = body.get("TaskState")
+                if state == TaskState.completed.value:
+                    return body, None
+                if state in (
+                    TaskState.exception.value,
+                    TaskState.cancelled.value,
+                    TaskState.killed.value,
+                ):
+                    return None, f"Task did not complete: TaskState={state}"
+        elif poll_resp.status_code == codes.not_found:
+            consecutive_404 += 1
+            if consecutive_404 >= _MAX_404_RETRIES:
+                return None, (
+                    f"{_TASK_PURGED_PREFIX}: {task_path} returned 404 "
+                    f"after {_MAX_404_RETRIES} retries"
+                )
+        elif poll_resp.status_code != codes.accepted:
+            consecutive_404 = 0
+            return None, f"Task GET failed: {poll_resp.status_code}"
+        else:
+            consecutive_404 = 0
+        time.sleep(interval)
+
+
 # Workaround for LogEntry URL: some BMCs 404 when URL includes port
 def _strip_port_from_url(url: str) -> Optional[str]:
     """Return URL with port removed from authority (e.g. host:443 -> host)."""
     if re.search(r"://[^/]+:\d+", url):
         return re.sub(r"(://[^:/]+):\d+", r"\1", url, count=1)
     return None
+
+
+_LOG_ENTRY_GET_ATTEMPTS = 4
+_LOG_ENTRY_GET_RETRY_SLEEP_S = 2
+
+
+def _entries_collection_path(log_entry_path: str) -> Optional[str]:
+    """Return the Entries collection path for a LogEntry URI.
+
+    Args:
+        log_entry_path (str): Task Location path or URL for a LogEntry.
+
+    Returns:
+        Optional[str]: collection path such as redfish/v1/.../Dump/Entries, or None.
+    """
+    path = log_entry_path.split("?", 1)[0]
+    if "://" in path:
+        path = path.split("://", 1)[1]
+        path = path.split("/", 1)[1] if "/" in path else path
+    path = path.lstrip("/")
+    if "/Entries/" not in f"/{path}":
+        return None
+    return path[: path.rfind("/Entries/") + len("/Entries")].lstrip("/")
+
+
+def _entry_id_from_path(log_entry_path: str) -> Optional[str]:
+    """Return the LogEntry Id from a Location path.
+
+    Args:
+        log_entry_path (str): Task Location path or URL.
+
+    Returns:
+        Optional[str]: entry Id, or None.
+    """
+    tail = log_entry_path.split("?", 1)[0].rstrip("/").rsplit("/", 1)
+    if len(tail) != 2 or tail[1] in ("", "Entries"):
+        return None
+    return tail[1]
+
+
+def _pick_member_href(body: dict[str, Any], wanted_id: Optional[str]) -> Optional[str]:
+    """Pick a Members @odata.id, preferring wanted_id then the last member.
+
+    Args:
+        body (dict[str, Any]): Entries collection JSON.
+        wanted_id (Optional[str]): LogEntry Id from the task Location.
+
+    Returns:
+        Optional[str]: member href, or None.
+    """
+    members = body.get("Members") or []
+    hrefs: list[str] = []
+    for member in members:
+        if not isinstance(member, dict):
+            continue
+        href = member.get(RF_ODATA_ID)
+        if isinstance(href, str) and href.strip():
+            hrefs.append(href.strip())
+            extra = member.get("Id")
+            if wanted_id and extra is not None and str(extra) == wanted_id:
+                return href.strip()
+    if wanted_id:
+        suffix = "/" + wanted_id
+        for href in hrefs:
+            if href.rstrip("/").endswith(suffix):
+                return href
+        return None
+    return hrefs[-1] if hrefs else None
+
+
+def _get_json_if_ok(conn: RedfishConnection, path: str) -> tuple[Optional[dict[str, Any]], int]:
+    """GET path and return JSON when the status is 200.
+
+    Args:
+        conn (RedfishConnection): Redfish connection.
+        path (str): relative Redfish path.
+
+    Returns:
+        tuple[Optional[dict[str, Any]], int]: parsed object (or None) and status.
+    """
+    resp = conn.get_response(path)
+    if resp.status_code != codes.ok:
+        return None, resp.status_code
+    try:
+        body = resp.json()
+    except Exception:
+        return None, resp.status_code
+    if isinstance(body, dict):
+        return body, resp.status_code
+    return None, resp.status_code
+
+
+def _fetch_log_entry_json(
+    conn: RedfishConnection,
+    log_entry_path: str,
+    log: logging.Logger,
+) -> tuple[Optional[dict[str, Any]], Optional[int], Optional[str]]:
+    """GET a LogEntry, retrying 404s and falling back to the Entries collection.
+
+    Args:
+        conn (RedfishConnection): Redfish connection.
+        log_entry_path (str): path from the completed task Location header.
+        log (logging.Logger): logger.
+
+    Returns:
+        tuple[Optional[dict[str, Any]], Optional[int], Optional[str]]: entry JSON,
+        last HTTP status, and last exception string.
+    """
+    paths_to_try: list[str] = []
+    log_entry_alt = _strip_port_from_url(log_entry_path)
+    if log_entry_alt is None and not log_entry_path.startswith("http"):
+        log_entry_alt = _strip_port_from_url(
+            conn.base_url.rstrip("/") + "/" + log_entry_path.lstrip("/")
+        )
+    if log_entry_alt:
+        paths_to_try.append(_get_path_from_connection(conn, log_entry_alt))
+    rel_path = _get_path_from_connection(conn, log_entry_path)
+    if rel_path not in paths_to_try:
+        paths_to_try.append(rel_path)
+
+    last_status: Optional[int] = codes.not_found
+    last_error = ""
+    for attempt in range(_LOG_ENTRY_GET_ATTEMPTS):
+        for try_path in paths_to_try:
+            if not try_path:
+                continue
+            try:
+                body, last_status = _get_json_if_ok(conn, try_path)
+                if body is not None:
+                    return body, codes.ok, None
+            except Exception as e:
+                last_status = None
+                last_error = str(e)
+        if attempt < _LOG_ENTRY_GET_ATTEMPTS - 1:
+            time.sleep(_LOG_ENTRY_GET_RETRY_SLEEP_S)
+
+    coll_path = _entries_collection_path(rel_path)
+    wanted_id = _entry_id_from_path(rel_path)
+    if coll_path:
+        log.info("LogEntry GET 404; listing %s for Id %s", coll_path, wanted_id)
+        try:
+            coll, coll_status = _get_json_if_ok(conn, coll_path)
+        except Exception as e:
+            last_error = str(e)
+            coll = None
+            coll_status = None
+        if coll is not None:
+            href = _pick_member_href(coll, wanted_id)
+            if href:
+                member_path = _get_path_from_connection(conn, href)
+                try:
+                    body, member_status = _get_json_if_ok(conn, member_path)
+                    if body is not None:
+                        return body, codes.ok, None
+                    extra = None
+                    for member in coll.get("Members") or []:
+                        if isinstance(member, dict) and member.get(RF_ODATA_ID) == href:
+                            extra = member
+                            break
+                    if extra and extra.get("AdditionalDataURI"):
+                        return extra, codes.ok, None
+                    last_error = f"member GET status {member_status} for {member_path}"
+                except Exception as e:
+                    last_error = str(e)
+            else:
+                last_error = f"Id {wanted_id} not in {coll_path}"
+        elif coll_status is not None:
+            last_error = f"Entries collection GET status {coll_status}"
+
+    return None, last_status, last_error or None
 
 
 def _download_log_and_save(
@@ -187,9 +436,26 @@ def _download_log_and_save(
     data_uri = log_entry_json.get("AdditionalDataURI")
     if data_uri:
         data_path = _get_path_from_connection(conn, data_uri)
-        data_resp = conn.get_response(data_path)
-        if data_resp.status_code == codes.ok:
-            log_bytes = data_resp.content
+        from .ssh_proxy_connection import SshProxyRedfishConnection
+
+        if isinstance(conn, SshProxyRedfishConnection):
+            log_bytes = conn.download_binary(data_path)
+        else:
+            data_resp = conn.get_response(data_path)
+            if data_resp.status_code == codes.ok:
+                log_bytes = data_resp.content
+            else:
+                log.warning("Download failed for %s: HTTP %s", data_path, data_resp.status_code)
+        if log_bytes is None or len(log_bytes) == 0:
+            raise RedfishConnectionError(f"Failed to download diagnostic data from {data_path}")
+
+        if len(log_bytes) < 64:
+            text = log_bytes.decode("utf-8", errors="ignore").strip()
+            if text.startswith(("{", "<", "<!DOCTYPE")):
+                raise RedfishConnectionError(
+                    f"Downloaded content from {data_uri} looks like an error page"
+                    f" ({len(log_bytes)} bytes)"
+                )
 
     if output_dir:
         output_dir = Path(output_dir)
@@ -202,12 +468,75 @@ def _download_log_and_save(
         try:
             metadata_file.write_text(json.dumps(log_entry_json, indent=2), encoding="utf-8")
             log.info(
-                "Log metadata written to disk: %s -> %s", oem_diagnostic_type, metadata_file.name
+                "Log metadata written to disk: %s -> %s",
+                oem_diagnostic_type,
+                metadata_file.name,
             )
         except Exception as e:
             log.exception("Failed to write log metadata to %s: %s", metadata_file, e)
 
     return log_bytes
+
+
+def _recover_entry_from_entries(
+    conn: RedfishConnection,
+    log_service_path: str,
+    oem_type: Optional[str],
+    diag_type: str,
+    log: logging.Logger,
+) -> Optional[dict[str, Any]]:
+    """Search the Entries collection for the most recent matching LogEntry.
+
+    Used as a fallback when the Task resource was purged (404) after completion.
+    Iterates members in reverse order (newest first) and returns the first entry
+    that matches the requested diagnostic type.
+
+    Args:
+        conn: Redfish connection.
+        log_service_path: LogService path (e.g. redfish/v1/Systems/.../LogServices/DiagLogs).
+        oem_type: OEMDiagnosticDataType to match, or empty string.
+        diag_type: DiagnosticDataType (e.g. OEM, Manager).
+        log: Logger.
+
+    Returns:
+        LogEntry JSON dict with AdditionalDataURI, or None.
+    """
+    entries_path = f"{log_service_path.rstrip('/')}/Entries"
+    label = oem_type or diag_type
+    log.info("Task purged; searching %s for recent %s entry", entries_path, label)
+    try:
+        body, status = _get_json_if_ok(conn, entries_path)
+    except Exception as exc:
+        log.warning("Failed to GET Entries collection: %s", exc)
+        return None
+    if body is None:
+        return None
+
+    members = body.get("Members") or []
+    for member in reversed(members):
+        if not isinstance(member, dict):
+            continue
+        href = member.get(RF_ODATA_ID)
+        if not isinstance(href, str) or not href.strip():
+            continue
+        member_path = _get_path_from_connection(conn, href.strip())
+        try:
+            entry, _ = _get_json_if_ok(conn, member_path)
+        except Exception:
+            continue
+        if entry is None:
+            continue
+        if not entry.get("AdditionalDataURI"):
+            continue
+        if entry.get("DiagnosticDataType") != diag_type:
+            continue
+        if diag_type == "OEM" and entry.get("OEMDiagnosticDataType") != oem_type:
+            continue
+        log.info("Recovered LogEntry %s from Entries collection", entry.get("Id", "?"))
+        return entry
+
+    log.warning("No matching entry found in %s", entries_path)
+    return None
 
 
 def collect_oem_diagnostic_data(
@@ -219,40 +548,47 @@ def collect_oem_diagnostic_data(
     validate_type: bool = False,
     allowed_types: Optional[list[str]] = None,
     logger: Optional[logging.Logger] = None,
+    diagnostic_data_type: str = "OEM",
 ) -> tuple[Optional[bytes], Optional[dict[str, Any]], Optional[str]]:
     """
-    Initiate OEM diagnostic collection, poll until done, download log and metadata.
+    Initiate CollectDiagnosticData, poll until done, download log and metadata.
 
     Args:
         conn: Redfish connection (session already established).
         log_service_path: Path to LogService under Systems, e.g.
             "redfish/v1/Systems/UBB/LogServices/DiagLogs" (no leading slash).
-        oem_diagnostic_type: OEM type for DiagnosticDataType OEM (e.g. "JournalControl", "AllLogs"). Required.
+        oem_diagnostic_type: OEM type when diagnostic_data_type is OEM (e.g. JournalControl, AllLogs).
         task_timeout_s: Max seconds to wait for BMC task
         output_dir: If set, save log archive and LogEntry JSON here.
         validate_type: If True, require oem_diagnostic_type to be in allowed_types.
         allowed_types: Allowable OEM diagnostic types for validation when validate_type is True.
         logger: Logger
+        diagnostic_data_type: DMTF DiagnosticDataType (OEM, Manager, and similar).
 
     Returns:
         (log_bytes, log_entry_metadata_dict, error_message).
         On success: (bytes, dict, None). On failure: (None, None, error_str).
     """
+    SLEEP_S_DEFAULT = 1
     log = logger if logger is not None else _module_logger
-    if not oem_diagnostic_type or not oem_diagnostic_type.strip():
+    diag_type = (diagnostic_data_type or "OEM").strip() or "OEM"
+    oem_type = (oem_diagnostic_type or "").strip()
+    if diag_type == "OEM" and not oem_type:
         return None, None, "oem_diagnostic_type is required"
-    if validate_type and allowed_types and oem_diagnostic_type not in allowed_types:
+    if validate_type and allowed_types and oem_type and oem_type not in allowed_types:
         return (
             None,
             None,
-            f"oem_diagnostic_type {oem_diagnostic_type!r} not in allowed types",
+            f"oem_diagnostic_type {oem_type!r} not in allowed types",
         )
     path_prefix = log_service_path.rstrip("/")
     action_path = f"{path_prefix}/Actions/LogService.CollectDiagnosticData"
-    payload = {"DiagnosticDataType": "OEM", "OEMDiagnosticDataType": oem_diagnostic_type}
+    payload: dict[str, Any] = {"DiagnosticDataType": diag_type}
+    if oem_type:
+        payload["OEMDiagnosticDataType"] = oem_type
 
     try:
-        resp: Response = conn.post(action_path, json=payload)
+        resp: RedfishHttpResponse = conn.post(action_path, json=payload)
     except RedfishConnectionError as e:
         return None, None, str(e)
 
@@ -267,7 +603,10 @@ def collect_oem_diagnostic_data(
     location_header = resp.headers.get("Location") or resp.headers.get("Content-Location")
     if location_header and not location_header.startswith("http"):
         location_header = _resolve_path(conn, location_header)
-    sleep_s = int(resp.headers.get("Retry-After", 1) or 1)
+    try:
+        sleep_s = int(resp.headers.get("Retry-After", SLEEP_S_DEFAULT) or SLEEP_S_DEFAULT)
+    except ValueError:
+        sleep_s = SLEEP_S_DEFAULT
     try:
         oem_response = resp.json()
     except Exception:
@@ -281,56 +620,95 @@ def collect_oem_diagnostic_data(
             if any(isinstance(h, str) and "Location:" in h for h in headers_list):
                 task_json = oem_response
 
-    # When TaskMonitor is implemented
     task_monitor: Optional[str] = None
     task_path: Optional[str] = None
     if task_json is None:
-        task_monitor = location_header or _get_task_monitor_uri(oem_response, conn)
-        if oem_response.get(RF_ODATA_ID):
-            task_path = _get_path_from_connection(conn, oem_response[RF_ODATA_ID])
-        if not task_monitor and task_path:
-            task_resp = conn.get_response(task_path)
-            if task_resp.status_code == codes.ok:
-                fetched = task_resp.json()
-                task_monitor = _get_task_monitor_uri(fetched, conn)
-        if not task_monitor:
+        if isinstance(oem_response, dict) and oem_response.get(RF_ODATA_ID):
+            task_path = _task_resource_path(
+                _get_path_from_connection(conn, oem_response[RF_ODATA_ID])
+            )
+        if location_header:
+            loc_path = _get_path_from_connection(conn, location_header)
+            loc_task = _task_resource_path(loc_path)
+            if loc_task:
+                task_path = loc_task
+            else:
+                task_monitor = location_header
+        if not task_monitor and not task_path and isinstance(oem_response, dict):
+            task_monitor = _get_task_monitor_uri(oem_response, conn)
+        if task_path:
+            task_json, poll_err = _poll_task_resource(conn, task_path, task_timeout_s, sleep_s)
+            if poll_err and poll_err.startswith(_TASK_PURGED_PREFIX):
+                log.info("%s; falling back to Entries collection", poll_err)
+                entry = _recover_entry_from_entries(conn, path_prefix, oem_type, diag_type, log)
+                if entry is not None:
+                    file_stem = oem_type or diag_type
+                    try:
+                        log_bytes = _download_log_and_save(conn, entry, file_stem, output_dir, log)
+                    except RedfishConnectionError as exc:
+                        return None, None, str(exc)
+                    return log_bytes, entry, None
+                return None, None, poll_err
+            if poll_err:
+                return None, None, poll_err
+        elif task_monitor:
+            start = time.time()
+            poll_resp = None
+            while True:
+                if time.time() - start > task_timeout_s:
+                    return None, None, f"Task did not complete within {task_timeout_s}s"
+                monitor_path = _get_path_from_connection(conn, task_monitor)
+                try:
+                    poll_resp = conn.get_response(monitor_path)
+                except RedfishConnectionError as exc:
+                    return None, None, str(exc)
+                if poll_resp.status_code == codes.not_found:
+                    return None, None, f"TaskMonitor GET failed: status {codes.not_found}"
+                if poll_resp.status_code != codes.accepted:
+                    break
+                time.sleep(max(int(sleep_s), 1))
+            try:
+                monitor_body = poll_resp.json() if poll_resp else {}
+            except Exception:
+                monitor_body = {}
+            task_uri_from_monitor = (
+                monitor_body.get(RF_ODATA_ID) if isinstance(monitor_body, dict) else None
+            )
+            if isinstance(task_uri_from_monitor, str) and task_uri_from_monitor.strip():
+                follow_path = _get_path_from_connection(conn, task_uri_from_monitor.strip())
+            else:
+                follow_path = _get_path_from_connection(
+                    conn, task_monitor.rstrip("/").rsplit("/", 1)[0]
+                )
+            follow_task = _task_resource_path(follow_path)
+            if follow_task:
+                task_json, poll_err = _poll_task_resource(
+                    conn, follow_task, task_timeout_s, sleep_s
+                )
+                if poll_err:
+                    return None, None, poll_err
+            else:
+                try:
+                    task_resp = conn.get_response(follow_path)
+                except RedfishConnectionError as exc:
+                    return None, None, str(exc)
+                if task_resp.status_code != codes.ok:
+                    return None, None, f"Task GET failed: {task_resp.status_code}"
+                task_json = task_resp.json()
+                if task_json.get("TaskState") != TaskState.completed.value:
+                    return (
+                        None,
+                        None,
+                        f"Task did not complete: TaskState={task_json.get('TaskState')}",
+                    )
+        else:
             _log_collect_diag_response(
                 log, resp.status_code, oem_response, getattr(resp, "text", "") or ""
             )
             return None, None, "No TaskMonitor in response and no Location header"
 
-    if task_json is None:
-        assert task_monitor is not None
-        # Poll task monitor until no longer 202/404 (e.g. GET /redfish/v1/TaskService/TaskMonitors/378)
-        start = time.time()
-        poll_resp = None
-        while True:
-            if time.time() - start > task_timeout_s:
-                return None, None, f"Task did not complete within {task_timeout_s}s"
-            time.sleep(sleep_s)
-            monitor_path = _get_path_from_connection(conn, task_monitor)
-            poll_resp = conn.get_response(monitor_path)
-            if poll_resp.status_code not in (codes.accepted, codes.not_found):
-                break
-
-        # TaskMonitor response body has @odata.id pointing to the Task (e.g. /redfish/v1/TaskService/Tasks/5)
-        try:
-            monitor_body = poll_resp.json() if poll_resp else {}
-        except Exception:
-            monitor_body = {}
-        task_uri_from_monitor = (
-            monitor_body.get(RF_ODATA_ID) if isinstance(monitor_body, dict) else None
-        )
-        if isinstance(task_uri_from_monitor, str) and task_uri_from_monitor.strip():
-            task_path = _get_path_from_connection(conn, task_uri_from_monitor.strip())
-        elif not task_path:
-            task_path = _get_path_from_connection(conn, task_monitor.rstrip("/").rsplit("/", 1)[0])
-        task_resp = conn.get_response(task_path)
-        if task_resp.status_code != codes.ok:
-            return None, None, f"Task GET failed: {task_resp.status_code}"
-        task_json = task_resp.json()
-        if task_json.get("TaskState") != TaskState.completed.value:
-            return None, None, f"Task did not complete: TaskState={task_json.get('TaskState')}"
+    if not isinstance(task_json, dict):
+        return None, None, "Task did not complete: missing task body"
 
     # LogEntry location from Payload.HttpHeaders
     headers_list = task_json.get("Payload", {}).get("HttpHeaders", []) or []
@@ -346,34 +724,21 @@ def collect_oem_diagnostic_data(
     else:
         log_entry_path = location.lstrip("/")
 
-    # GET LogEntry (some BMCs 404 when URL includes explicit port; try without port first)
-    log_entry_alt = _strip_port_from_url(log_entry_path)
-    if log_entry_alt is None and not log_entry_path.startswith("http"):
-        log_entry_alt = _strip_port_from_url(
-            conn.base_url.rstrip("/") + "/" + log_entry_path.lstrip("/")
-        )
-    paths_to_try = [log_entry_alt, log_entry_path] if log_entry_alt else [log_entry_path]
-    log_entry_json = None
-    first_status: Optional[int] = codes.not_found
-    first_error = ""
-    for try_path in paths_to_try:
-        if try_path is None:
-            continue
-        try:
-            log_entry_resp = conn.get_response(try_path)
-            if log_entry_resp.status_code == codes.ok:
-                log_entry_json = log_entry_resp.json()
-                break
-            if try_path == paths_to_try[0]:
-                first_status = log_entry_resp.status_code
-        except Exception as e:
-            if try_path == paths_to_try[0]:
-                first_status = None
-                first_error = str(e)
-            continue
+    log_entry_json, first_status, first_error = _fetch_log_entry_json(conn, log_entry_path, log)
     if log_entry_json is None:
-        err = first_error if first_status is None else f"status {first_status}"
+        if first_error:
+            err = first_error
+            if first_status is not None:
+                err = f"{first_error} (status {first_status})"
+        elif first_status is not None:
+            err = f"status {first_status}"
+        else:
+            err = "unknown"
         return None, None, f"LogEntry GET failed: {err} (GET {log_entry_path})"
 
-    log_bytes = _download_log_and_save(conn, log_entry_json, oem_diagnostic_type, output_dir, log)
+    file_stem = oem_type or diag_type
+    try:
+        log_bytes = _download_log_and_save(conn, log_entry_json, file_stem, output_dir, log)
+    except RedfishConnectionError as exc:
+        return None, None, str(exc)
     return log_bytes, log_entry_json, None

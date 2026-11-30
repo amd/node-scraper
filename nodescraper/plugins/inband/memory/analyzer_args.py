@@ -23,6 +23,8 @@
 # SOFTWARE.
 #
 ###############################################################################
+from typing import Optional
+
 from pydantic import Field
 
 from nodescraper.models.analyzerargs import AnalyzerArgs
@@ -31,6 +33,21 @@ from .memorydata import MemoryDataModel
 
 
 class MemoryAnalyzerArgs(AnalyzerArgs):
+    minimum_system_memory_gib: Optional[float] = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Minimum installed system memory in GiB. Compared to MemTotal. "
+            "Passes when reported memory is at least 98 percent of this value, because "
+            "the OS reports slightly less than nominal DIMM capacity."
+        ),
+    )
+    minimum_free_memory_percent: Optional[float] = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Minimum available system memory percentage required.",
+    )
     ratio: float = Field(
         default=0.66,
         description="Required free-memory ratio (0-1). Analysis fails if free/total < ratio.",

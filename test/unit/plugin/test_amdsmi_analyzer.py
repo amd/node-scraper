@@ -28,7 +28,7 @@ from typing import Optional
 
 import pytest
 
-from nodescraper.enums import EventPriority
+from nodescraper.enums import EventPriority, ExecutionStatus
 from nodescraper.plugins.inband.amdsmi.amdsmi_analyzer import (
     AmdSmiAnalyzer,
     _gpu_mismatch_description,
@@ -40,8 +40,12 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     AmdSmiStatic,
     AmdSmiVersion,
     EccState,
+    Fabric,
+    FabricInfo,
     Fw,
     FwListItem,
+    LinkStatusTable,
+    MetricClockData,
     MetricEccTotals,
     MetricPcie,
     Partition,
@@ -62,9 +66,13 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     StaticVram,
     ValueUnit,
     XgmiLinkMetrics,
+    XgmiLinks,
     XgmiMetrics,
 )
-from nodescraper.plugins.inband.amdsmi.analyzer_args import AmdSmiAnalyzerArgs
+from nodescraper.plugins.inband.amdsmi.analyzer_args import (
+    AmdSmiAnalyzerArgs,
+    PowerConfig,
+)
 
 
 @pytest.fixture
@@ -312,6 +320,80 @@ def test_check_expected_max_power_ppt0(mock_analyzer):
     analyzer.check_expected_max_power([gpu], 550)
     assert len(analyzer.result.events) == 1
     assert "GPU max power mismatch" in analyzer.result.events[0].description
+
+
+def test_check_power_cap_consistency_success(mock_analyzer):
+    """Matching GPU power caps pass consistency validation."""
+    analyzer = mock_analyzer
+    static_data = [
+        create_static_gpu(0, max_power=550.0),
+        create_static_gpu(1, max_power=550.0),
+    ]
+
+    analyzer.check_power_cap_consistency(
+        static_data,
+        PowerConfig(power_cap_mismatch_allowed=False),
+    )
+
+    assert not analyzer.result.events
+
+
+def test_check_power_cap_consistency_mismatch(mock_analyzer):
+    """Different GPU power caps generate an error."""
+    analyzer = mock_analyzer
+    static_data = [
+        create_static_gpu(0, max_power=550.0),
+        create_static_gpu(1, max_power=450.0),
+    ]
+
+    analyzer.check_power_cap_consistency(
+        static_data,
+        PowerConfig(power_cap_mismatch_allowed=False),
+    )
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].category == "PLATFORM"
+    assert analyzer.result.events[0].priority == EventPriority.ERROR
+    assert "GPU power cap mismatch" in analyzer.result.events[0].description
+    assert "GPU 1=450.0 W" in analyzer.result.events[0].description
+    assert analyzer.result.events[0].data["power_caps"] == {0: 550.0, 1: 450.0}
+    assert analyzer.result.events[0].data["mismatched_power_caps"] == {1: 450.0}
+    assert analyzer.result.events[0].data["expected_power_cap"] == 550.0
+
+
+def test_check_power_cap_consistency_multiple_mismatches(mock_analyzer):
+    """Every differing power cap is reported in a single event."""
+    analyzer = mock_analyzer
+    static_data = [create_static_gpu(gpu, max_power=float(500 + gpu * 10)) for gpu in range(8)]
+
+    analyzer.check_power_cap_consistency(
+        static_data,
+        PowerConfig(power_cap_mismatch_allowed=False),
+    )
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.ERROR
+    assert event.data["gpus"] == [1, 2, 3, 4, 5, 6, 7]
+    assert event.data["expected_power_cap"] == 500.0
+    assert "GPU 1=510.0 W" in event.description
+    assert "GPU 7=570.0 W" in event.description
+
+
+def test_check_power_cap_consistency_allowed(mock_analyzer):
+    """Power-cap mismatches are skipped when explicitly allowed."""
+    analyzer = mock_analyzer
+    static_data = [
+        create_static_gpu(0, max_power=550.0),
+        create_static_gpu(1, max_power=450.0),
+    ]
+
+    analyzer.check_power_cap_consistency(
+        static_data,
+        PowerConfig(power_cap_mismatch_allowed=True),
+    )
+
+    assert not analyzer.result.events
 
 
 def test_check_expected_driver_version_success(mock_analyzer):
@@ -751,6 +833,96 @@ def test_check_expected_xgmi_link_speed_missing_bit_rate(mock_analyzer):
     assert "XGMI link speed not available" in analyzer.result.events[0].description
 
 
+def test_check_xgmi_or_peer_links_status_accepts_up_and_self_links(mock_analyzer):
+    """Healthy links generate an informational event and self-links are ignored."""
+    analyzer = mock_analyzer
+    xgmi_links = [
+        XgmiLinks(
+            gpu=0,
+            bdf="0000:01:00.0",
+            link_status=[LinkStatusTable.UP, LinkStatusTable.SELF],
+        ),
+        XgmiLinks(
+            gpu=1,
+            bdf="0000:02:00.0",
+            link_status=[LinkStatusTable.UP],
+        ),
+    ]
+
+    analyzer.check_xgmi_or_peer_links_status(xgmi_links)
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.INFO
+    assert "All XGMI/peer GPU links are working fine" in analyzer.result.events[0].description
+
+
+def test_check_xgmi_or_peer_links_status_requires_healthy_links(mock_analyzer):
+    """Self-only links are ignored and do not count as all links working."""
+    analyzer = mock_analyzer
+    xgmi_links = [
+        XgmiLinks(
+            gpu=0,
+            bdf="0000:01:00.0",
+            link_status=[LinkStatusTable.SELF],
+        )
+    ]
+
+    analyzer.check_xgmi_or_peer_links_status(xgmi_links)
+
+    assert not any(
+        "All XGMI/peer GPU links are working fine" in event.description
+        for event in analyzer.result.events
+    )
+
+
+def test_check_xgmi_or_peer_links_status_reports_down_and_degraded_links(mock_analyzer):
+    """Down and degraded links generate IO warnings."""
+    analyzer = mock_analyzer
+    xgmi_links = [
+        XgmiLinks(
+            gpu=0,
+            bdf="0000:01:00.0",
+            link_status=[LinkStatusTable.DOWN, LinkStatusTable.DISABLED],
+        )
+    ]
+
+    analyzer.check_xgmi_or_peer_links_status(xgmi_links)
+
+    assert len(analyzer.result.events) == 2
+    assert all(event.category == "IO" for event in analyzer.result.events)
+    assert all(event.priority == EventPriority.WARNING for event in analyzer.result.events)
+    assert analyzer.result.events[0].data["link_error_count"] == 1
+    assert analyzer.result.events[1].data["degraded_links"][0]["status"] == "X"
+
+
+def test_check_xgmi_or_peer_links_status_reports_degraded_links(mock_analyzer):
+    """Disabled/degraded links generate warnings."""
+    analyzer = mock_analyzer
+    xgmi_links = [
+        XgmiLinks(
+            gpu=0,
+            bdf="0000:01:00.0",
+            link_status=[LinkStatusTable.DISABLED],
+        )
+    ]
+
+    analyzer.check_xgmi_or_peer_links_status(xgmi_links)
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.WARNING
+
+
+def test_check_xgmi_or_peer_links_status_reports_missing_data(mock_analyzer):
+    """Configured link validation reports when XGMI data is unavailable."""
+    analyzer = mock_analyzer
+
+    analyzer.check_xgmi_or_peer_links_status(None)
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.WARNING
+    assert "XGMI/peer link data is not available" in analyzer.result.events[0].description
+
+
 def test_analyze_data_full_workflow(mock_analyzer):
     """Test full analyze_data workflow with various checks."""
     analyzer = mock_analyzer
@@ -882,10 +1054,24 @@ def _minimal_amdsmi_metric(
     ecc: Optional[MetricEccTotals] = None,
     ecc_blocks: Optional[dict] = None,
     power_management: Optional[str] = None,
+    mem_usage: Optional[dict] = None,
 ) -> AmdSmiMetric:
     """Build minimal AmdSmiMetric for PCIe/ECC tests with all required fields present."""
     pcie_dict = pcie.model_dump() if pcie is not None else {k: None for k in _PCIE_KEYS}
     ecc_dict = ecc.model_dump() if ecc is not None else {k: None for k in _ECC_TOTALS_KEYS}
+    mem_usage_dict = {
+        "total_vram": None,
+        "used_vram": None,
+        "free_vram": None,
+        "total_visible_vram": None,
+        "used_visible_vram": None,
+        "free_visible_vram": None,
+        "total_gtt": None,
+        "used_gtt": None,
+        "free_gtt": None,
+    }
+    if mem_usage is not None:
+        mem_usage_dict.update(mem_usage)
     return AmdSmiMetric.model_validate(
         {
             "gpu": gpu,
@@ -917,20 +1103,48 @@ def _minimal_amdsmi_metric(
             "perf_level": None,
             "xgmi_err": None,
             "energy": None,
-            "mem_usage": {
-                "total_vram": None,
-                "used_vram": None,
-                "free_vram": None,
-                "total_visible_vram": None,
-                "used_visible_vram": None,
-                "free_visible_vram": None,
-                "total_gtt": None,
-                "used_gtt": None,
-                "free_gtt": None,
-            },
+            "mem_usage": mem_usage_dict,
             "throttle": {},
         }
     )
+
+
+def test_metric_accepts_legacy_and_per_block_clocks():
+    """Older clock objects and per-block clocks validate together."""
+    raw = _minimal_amdsmi_metric().model_dump()
+    raw["clock"] = {
+        "GFX_0": {
+            "clk": {"value": 132, "unit": "MHz"},
+            "min_clk": {"value": 500, "unit": "MHz"},
+            "max_clk": {"value": 2100, "unit": "MHz"},
+            "clk_locked": 0,
+            "deep_sleep": 0,
+        },
+        "uclk_aid": {
+            "aid_0": {"value": 1900, "unit": "MHz"},
+            "aid_1": {"value": 1900, "unit": "MHz"},
+        },
+        "socclks_mid": {
+            "mid_0": {"value": 1350, "unit": "MHz"},
+            "mid_1": "N/A",
+        },
+    }
+    raw["pcie"].pop("lc_perf_other_end_recovery", None)
+    raw["pcie"]["lc_perf_other_end_recovery_count"] = 4
+
+    metric = AmdSmiMetric.model_validate(raw)
+
+    assert isinstance(metric.clock["GFX_0"], MetricClockData)
+    assert metric.clock["GFX_0"].min_clk.value == 500
+    assert metric.clock["uclk_aid"]["aid_0"]["value"] == 1900
+    assert metric.clock["socclks_mid"]["mid_1"] == "N/A"
+    assert metric.pcie.lc_perf_other_end_recovery == 4
+
+    legacy = _minimal_amdsmi_metric()
+    legacy_raw = legacy.model_dump()
+    legacy_raw["pcie"]["lc_perf_other_end_recovery"] = 2
+    legacy_raw["pcie"]["lc_perf_other_end_recovery_count"] = 9
+    assert AmdSmiMetric.model_validate(legacy_raw).pcie.lc_perf_other_end_recovery == 2
 
 
 def test_gpu_mismatch_description_helpers():
@@ -1002,9 +1216,93 @@ def test_analyze_data_expected_power_management(mock_analyzer):
     assert not any("power_management mismatch" in e.description for e in result.events)
 
 
+def test_check_gpu_memory_meets_minimum(mock_analyzer):
+    """GPU VRAM availability at the configured minimum passes."""
+    analyzer = mock_analyzer
+    metrics = [
+        _minimal_amdsmi_metric(
+            0,
+            mem_usage={
+                "total_vram": {"value": 100, "unit": "B"},
+                "free_vram": {"value": 95, "unit": "B"},
+            },
+        )
+    ]
+
+    analyzer.check_gpu_memory(metrics, 95)
+
+    assert not analyzer.result.events
+
+
+def test_check_gpu_memory_below_minimum_logs_warning(mock_analyzer):
+    """GPU VRAM availability below the configured minimum logs a warning."""
+    analyzer = mock_analyzer
+    metrics = [
+        _minimal_amdsmi_metric(
+            1,
+            mem_usage={
+                "total_vram": {"value": 100, "unit": "B"},
+                "free_vram": {"value": 90, "unit": "B"},
+            },
+        )
+    ]
+
+    analyzer.check_gpu_memory(metrics, 95)
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.WARNING
+    assert "GPU 1 free VRAM is 90.00%" in event.description
+    assert event.data["available_percent"] == 90.0
+    assert event.data["minimum_available_percent"] == 95
+
+
+def test_check_gpu_memory_no_data(mock_analyzer):
+    """check_gpu_memory warns and returns when metric data is missing."""
+    analyzer = mock_analyzer
+
+    analyzer.check_gpu_memory(None, 95)
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.WARNING
+    assert "No AMD SMI metric data available" in analyzer.result.events[0].description
+
+
+def test_analyze_data_gpu_memory_no_metric_data(mock_analyzer):
+    """analyze_data warns when gpu_memory is set but metric data is missing."""
+    analyzer = mock_analyzer
+    data = AmdSmiDataModel(
+        version=None,
+        static=None,
+        process=None,
+        firmware=None,
+        partition=None,
+        gpu_list=None,
+        metric=None,
+    )
+    args = AmdSmiAnalyzerArgs.model_validate({"gpu_memory": {"minimum_available_percent": 95}})
+
+    result = analyzer.analyze_data(data, args)
+
+    assert any(
+        event.priority == EventPriority.WARNING
+        and "No AMD SMI metric data available" in event.description
+        for event in result.events
+    )
+
+
 def test_amdsmi_analyzer_args_rejects_unknown_fields():
     """Plugin config must only use declared AmdSmiAnalyzerArgs fields."""
     from pydantic import ValidationError
+
+    args = AmdSmiAnalyzerArgs.model_validate({"power": {"power_cap_mismatch_allowed": False}})
+    assert args.power is not None
+    assert args.power.power_cap_mismatch_allowed is False
+    args = AmdSmiAnalyzerArgs.model_validate({"gpu_memory": {"minimum_available_percent": 95}})
+    assert args.gpu_memory is not None
+    assert args.gpu_memory.minimum_available_percent == 95
+    args = AmdSmiAnalyzerArgs.model_validate({"check_xgmi_or_peer_links_status": True})
+    assert args.check_xgmi_or_peer_links_status is True
 
     with pytest.raises(ValidationError):
         AmdSmiAnalyzerArgs.model_validate(
@@ -1162,3 +1460,316 @@ def test_check_amdsmi_metric_ecc_blocks(mock_analyzer):
     assert any("GFX" in d and "correctable" in d for d in desc)
     assert any("MMHUB" in d for d in desc)
     assert any("HDP" in d for d in desc)
+
+
+def create_fabric(
+    gpu: int = 0,
+    fabric_type: str = "UALOE",
+    accel_state: str = "ACTIVE",
+    ppod_id: str = "4c8fab1c-fb8b-42aa-92ae-ea17ca953bdb",
+) -> Fabric:
+    """Helper function to create a healthy mock Fabric object for testing."""
+    return Fabric(
+        gpu=gpu,
+        bdf=f"{gpu + 1:04d}:01:00.0",
+        fabric_info=FabricInfo(
+            bdf=f"{gpu + 1:04d}:01:00.1",
+            version=4294967295,
+            accelerator_id=7 - gpu,
+            fabric_type=fabric_type,
+            bandwidth=ValueUnit(value=400000, unit="Mb/s"),
+            latency=ValueUnit(value=150, unit="ns"),
+            ppod_id=ppod_id,
+            ppod_size=72,
+            vpod_id=1,
+            vpod_size=8,
+            local_accelerators="1, 2, 3, 4, 5, 6, 7, 8",
+            local_active_accelerators=["1, 2, 3, 4, 5, 6, 7, 8"],
+            addr_mode="DIRECT",
+            accel_state=accel_state,
+        ),
+    )
+
+
+def test_check_fabric_success(mock_analyzer):
+    """Healthy fabric data on all GPUs generates no events."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric([create_fabric(gpu) for gpu in range(4)])
+
+    assert len(analyzer.result.events) == 0
+
+
+def test_check_fabric_no_data(mock_analyzer):
+    """Missing fabric data logs a warning rather than an error."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric([])
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.WARNING
+    assert "Fabric data is not available" in analyzer.result.events[0].description
+
+
+def test_check_fabric_inactive_output(mock_analyzer):
+    """Real amd-smi fabric output from an inactive fabric reports every mismatch."""
+    analyzer = mock_analyzer
+
+    fabric_data = [
+        Fabric.model_validate(
+            {
+                "gpu": gpu,
+                "bdf": f"{gpu + 1:04d}:01:00.0",
+                "fabric_info": {
+                    "bdf": f"{gpu + 1:04d}:01:00.1",
+                    "version": 4294967295,
+                    "accelerator_id": 7 - gpu,
+                    "fabric_type": "UALOE",
+                    "bandwidth": {"value": 0, "unit": "Mb/s"},
+                    "latency": {"value": 0, "unit": "ns"},
+                    "ppod_id": "4c8fab1c-fb8b-42aa-92ae-ea17ca953bdb",
+                    "ppod_size": 72,
+                    "vpod_id": 0,
+                    "vpod_size": 0,
+                    "local_accelerators": "0, 0, 0, 0, 0, 0, 0, 0",
+                    "local_active_accelerators": ["0, 0, 0, 0, 0, 0, 0, 0"],
+                    "addr_mode": "UNKNOWN",
+                    "accel_state": "UNKNOWN",
+                },
+            }
+        )
+        for gpu in range(4)
+    ]
+
+    analyzer.check_fabric(fabric_data)
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.ERROR
+    assert event.category == "NETWORK"
+    mismatched_fields = {m["field"] for m in event.data["mismatches"]}
+    assert mismatched_fields == {
+        "accel_state",
+        "local_accelerators",
+        "local_active_accelerators",
+        "vpod_size",
+    }
+    assert {m["gpu"] for m in event.data["mismatches"]} == {0, 1, 2, 3}
+    assert event.description == "Fabric data mismatch on 4 GPU(s)"
+    assert "GPU 0 accel_state" in event.data["details"]
+
+
+def test_check_fabric_unexpected_fabric_type(mock_analyzer):
+    """A fabric_type other than the expected one is reported."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric([create_fabric(0, fabric_type="XGMI")])
+
+    assert len(analyzer.result.events) == 1
+    mismatches = analyzer.result.events[0].data["mismatches"]
+    assert mismatches == [{"gpu": 0, "field": "fabric_type", "expected": "UALOE", "actual": "XGMI"}]
+
+
+def test_check_fabric_custom_expected_values(mock_analyzer):
+    """Expected accel_state/fabric_type are configurable and case insensitive."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric(
+        [create_fabric(0, fabric_type="xgmi", accel_state="up")],
+        expected_accel_state="UP",
+        expected_fabric_type="XGMI",
+    )
+
+    assert len(analyzer.result.events) == 0
+
+
+def test_check_fabric_missing_fabric_info(mock_analyzer):
+    """A GPU with no fabric_info reports all fields as N/A."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric([Fabric(gpu=0, bdf="0001:01:00.0", fabric_info=None)])
+
+    assert len(analyzer.result.events) == 1
+    mismatches = analyzer.result.events[0].data["mismatches"]
+    assert len(mismatches) == 7
+    assert all(m["actual"] == "N/A" and m["gpu"] == 0 for m in mismatches)
+
+
+def test_check_fabric_zero_ppod_id(mock_analyzer):
+    """An all-zero ppod_id is treated as a mismatch."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric([create_fabric(0, ppod_id="00000000-0000-0000-0000-000000000000")])
+
+    assert len(analyzer.result.events) == 1
+    mismatches = analyzer.result.events[0].data["mismatches"]
+    assert [m["field"] for m in mismatches] == ["ppod_id"]
+    assert mismatches[0]["expected"] == "non-zero"
+
+
+def test_check_min_hbm_gib_per_gpu_passes(mock_analyzer):
+    analyzer = mock_analyzer
+    gpu = create_static_gpu(0)
+    gpu.vram.size = ValueUnit(value=256, unit="GB")
+
+    analyzer.check_min_hbm_gib_per_gpu([gpu], 256)
+
+    assert len(analyzer.result.events) == 0
+
+
+def test_check_min_hbm_gib_per_gpu_fails(mock_analyzer):
+    analyzer = mock_analyzer
+    gpu = create_static_gpu(0)
+    gpu.vram.size = ValueUnit(value=192, unit="GB")
+
+    analyzer.check_min_hbm_gib_per_gpu([gpu], 256)
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.ERROR
+    assert "HBM size" in analyzer.result.events[0].description
+
+
+def test_check_umc_ras_enabled_passes(mock_analyzer):
+    analyzer = mock_analyzer
+    gpu = create_static_gpu(0)
+    gpu.ras.ecc_block_state = {"UMC": EccState.ENABLED, "GFX": EccState.DISABLED}
+
+    analyzer.check_umc_ras_enabled([gpu])
+
+    assert len(analyzer.result.events) == 0
+
+
+def test_check_umc_ras_enabled_unavailable_when_umc_missing(mock_analyzer):
+    """Absent per-block data cannot be validated, so it is not an ECC mismatch."""
+    analyzer = mock_analyzer
+    gpu = create_static_gpu(0)
+
+    analyzer.check_umc_ras_enabled([gpu])
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.ERROR
+    assert analyzer.result.events[0].description == (
+        "UMC RAS state is unavailable for one or more GPUs"
+    )
+    assert analyzer.result.events[0].data["gpus"] == [0]
+
+
+def test_check_umc_ras_enabled_unavailable_when_block_state_is_string(mock_analyzer):
+    """Older amd-smi output reports ecc_block_state as a string, not a UMC map."""
+    analyzer = mock_analyzer
+    gpu = create_static_gpu(0)
+    gpu.ras.ecc_block_state = "N/A"
+
+    analyzer.check_umc_ras_enabled([gpu])
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].data["gpus"] == [0]
+    assert "umc_ras_by_gpu" not in analyzer.result.events[0].data
+
+
+def test_check_umc_ras_enabled_fails_when_disabled(mock_analyzer):
+    analyzer = mock_analyzer
+    gpu = create_static_gpu(0)
+    gpu.ras.ecc_block_state = {"UMC": EccState.DISABLED}
+
+    analyzer.check_umc_ras_enabled([gpu])
+
+    assert len(analyzer.result.events) == 1
+    assert analyzer.result.events[0].priority == EventPriority.ERROR
+    assert "UMC RAS (HBM ECC)" in analyzer.result.events[0].description
+    assert analyzer.result.events[0].data["umc_ras_by_gpu"] == {0: "DISABLED"}
+
+
+def create_unconfigured_fabric(gpu: int) -> Fabric:
+    """Helper building amd-smi fabric output for a GPU whose fabric is not configured."""
+    return Fabric.model_validate(
+        {
+            "gpu": gpu,
+            "bdf": f"0000:{gpu:02x}:00.0",
+            "fabric_info": {
+                "bdf": f"0000:{gpu:02x}:00.1",
+                "version": 4294967295,
+                "accelerator_id": gpu,
+                "fabric_type": "UNKNOWN",
+                "bandwidth": {"value": 0, "unit": "Mb/s"},
+                "latency": {"value": 0, "unit": "ns"},
+                "ppod_id": "00000000-0000-0000-0000-000000000000",
+                "ppod_size": 0,
+                "vpod_id": 0,
+                "vpod_size": 0,
+                "local_accelerators": "0, 0, 0, 0, 0, 0, 0, 0",
+                "local_active_accelerators": ["0, 0, 0, 0, 0, 0, 0, 0"],
+                "addr_mode": "UNKNOWN",
+                "accel_state": "UNCONFIGURED",
+            },
+        }
+    )
+
+
+def test_check_fabric_unconfigured_many_gpus(mock_analyzer):
+    """8 GPUs failing all 7 fabric fields log one bounded ERROR event with full detail in data."""
+    analyzer = mock_analyzer
+
+    analyzer.check_fabric([create_unconfigured_fabric(gpu) for gpu in range(8)])
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.ERROR
+    assert event.category == "NETWORK"
+    assert len(event.data["mismatches"]) == 8
+    assert {m["gpu"] for m in event.data["mismatches"]} == set(range(8))
+    assert {m["field"] for m in event.data["mismatches"]} == {"accel_state"}
+    assert len(event.description.encode("utf-8")) < 2048
+    assert event.description.startswith("Fabric data mismatch on 8 GPU(s)")
+
+
+def test_analyze_data_unconfigured_fabric_completes(mock_analyzer):
+    """An oversized fabric mismatch does not abort analyze_data or skip later checks."""
+    analyzer = mock_analyzer
+
+    data = AmdSmiDataModel(
+        version=None,
+        static=None,
+        process=None,
+        firmware=None,
+        partition=None,
+        gpu_list=None,
+        fabric=[create_unconfigured_fabric(gpu) for gpu in range(8)],
+        xgmi_link=[XgmiLinks(gpu=0, bdf="0000:00:00.0", link_status=[LinkStatusTable.UP])],
+    )
+
+    result = analyzer.analyze_data(
+        data, AmdSmiAnalyzerArgs(check_fabric=True, check_xgmi_or_peer_links_status=True)
+    )
+
+    assert result.status != ExecutionStatus.EXECUTION_FAILURE
+    assert not any(e.priority == EventPriority.CRITICAL for e in result.events)
+    assert not any(e.description == "Validation error during analysis" for e in result.events)
+    error_events = [e for e in result.events if e.priority == EventPriority.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].description.startswith("Fabric data mismatch")
+    assert any(
+        e.priority == EventPriority.INFO
+        and e.description == "All XGMI/peer GPU links are working fine"
+        for e in result.events
+    )
+
+
+def test_analyze_data_skips_fabric_when_disabled(mock_analyzer):
+    """Setting check_fabric to false skips the fabric check on unconfigured GPUs."""
+    analyzer = mock_analyzer
+
+    data = AmdSmiDataModel(
+        version=None,
+        static=None,
+        process=None,
+        firmware=None,
+        partition=None,
+        gpu_list=None,
+        fabric=[create_unconfigured_fabric(gpu) for gpu in range(4)],
+    )
+
+    result = analyzer.analyze_data(data, AmdSmiAnalyzerArgs(check_fabric=False))
+
+    assert not any(e.description.startswith("Fabric data mismatch") for e in result.events)
+    assert result.status != ExecutionStatus.ERROR

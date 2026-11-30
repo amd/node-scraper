@@ -37,6 +37,20 @@ from .collector_args import JournalCollectorArgs
 from .journaldata import JournalData, JournalJsonEntry
 
 
+def _entry_sort_key(entry: JournalJsonEntry) -> tuple[bool, float]:
+    """Order entries by realtime timestamp, with untimed entries last.
+
+    Args:
+        entry: Journal entry to order.
+
+    Returns:
+        Tuple of missing-timestamp flag and epoch seconds.
+    """
+    if entry.REALTIME_TIMESTAMP is None:
+        return (True, 0.0)
+    return (False, entry.REALTIME_TIMESTAMP.timestamp())
+
+
 class JournalCollector(InBandDataCollector[JournalData, JournalCollectorArgs]):
     """Read journal log via journalctl."""
 
@@ -45,20 +59,48 @@ class JournalCollector(InBandDataCollector[JournalData, JournalCollectorArgs]):
     CMD = "journalctl --no-pager --system --output=short-iso"
     CMD_JSON = "journalctl --no-pager --system --output=json"
 
-    def _read_with_journalctl(self, args: Optional[JournalCollectorArgs] = None):
-        """Read journal logs using journalctl
+    def _boot_offsets(self, args: Optional[JournalCollectorArgs]) -> list[Optional[int]]:
+        """Return the boot offsets to read.
+
+        Args:
+            args: Collector arguments.
 
         Returns:
-            str|None: system journal read
+            Offsets for journalctl -b. None means the current boot with no -b flag.
+        """
+        if args is None or not args.boot:
+            return [None]
+        return list(args.boot)
+
+    def _journal_command(self, base: str, boot: Optional[int]) -> str:
+        """Build a journalctl command for one boot.
+
+        Args:
+            base: journalctl command without a boot selector.
+            boot: Boot offset. None omits -b.
+
+        Returns:
+            The command string.
+        """
+        if boot is None:
+            return base
+        return f"{base} -b {shell_quote(str(boot))}"
+
+    def _read_with_journalctl(
+        self, boot: Optional[int] = None, *, failure_priority: EventPriority = EventPriority.ERROR
+    ):
+        """Read journal logs using journalctl.
+
+        Args:
+            boot: Boot offset. None reads the current boot.
+            failure_priority: Priority used when journalctl fails.
+
+        Returns:
+            Journal text, or None when the command fails.
         """
 
-        cmd = self.CMD
+        cmd = self._journal_command(self.CMD, boot)
         try:
-            # safe check for args.boot
-            if args is not None and getattr(args, "boot", None):
-                boot_q = shell_quote(str(args.boot))
-                cmd = f"{self.CMD} -b {boot_q}"
-
             res = self._run_sut_cmd(cmd, sudo=True, log_artifact=False, strip=False)
 
         except ValidationError as val_err:
@@ -77,32 +119,32 @@ class JournalCollector(InBandDataCollector[JournalData, JournalCollectorArgs]):
             self._log_event(
                 category=EventCategory.OS,
                 description="Error reading journalctl",
-                data={"command": res.command, "exit_code": res.exit_code},
-                priority=EventPriority.ERROR,
+                data={"command": res.command, "exit_code": res.exit_code, "boot": boot},
+                priority=failure_priority,
                 console_log=True,
             )
             self.result.message = "Could not read journalctl data"
-            self.result.status = ExecutionStatus.ERROR
+            if failure_priority >= EventPriority.ERROR:
+                self.result.status = ExecutionStatus.ERROR
             return None
 
         return res.stdout
 
     def _read_with_journalctl_json(
-        self, args: Optional[JournalCollectorArgs] = None
+        self, boot: Optional[int] = None, *, failure_priority: EventPriority = EventPriority.ERROR
     ) -> Optional[list[JournalJsonEntry]]:
-        """Read journal logs in JSON format using journalctl
+        """Read journal logs in JSON format using journalctl.
+
+        Args:
+            boot: Boot offset. None reads the current boot.
+            failure_priority: Priority used when journalctl fails.
 
         Returns:
-            list[JournalJsonEntry]|None: system journal read as JSON entries
+            Parsed journal entries, or None when the command fails.
         """
 
-        cmd = self.CMD_JSON
+        cmd = self._journal_command(self.CMD_JSON, boot)
         try:
-            # safe check for args.boot
-            if args is not None and getattr(args, "boot", None):
-                boot_q = shell_quote(str(args.boot))
-                cmd = f"{self.CMD_JSON} -b {boot_q}"
-
             res = self._run_sut_cmd(cmd, sudo=True, log_artifact=False, strip=False)
 
         except ValidationError as val_err:
@@ -119,8 +161,8 @@ class JournalCollector(InBandDataCollector[JournalData, JournalCollectorArgs]):
             self._log_event(
                 category=EventCategory.OS,
                 description="Error reading journalctl JSON",
-                data={"command": res.command, "exit_code": res.exit_code},
-                priority=EventPriority.ERROR,
+                data={"command": res.command, "exit_code": res.exit_code, "boot": boot},
+                priority=failure_priority,
                 console_log=True,
             )
             return None
@@ -160,14 +202,40 @@ class JournalCollector(InBandDataCollector[JournalData, JournalCollectorArgs]):
         if args is None:
             args = JournalCollectorArgs()
 
-        journal_log = self._read_with_journalctl(args)
-        journal_json = self._read_with_journalctl_json(args)
+        offsets = self._boot_offsets(args)
+        failure_priority = EventPriority.ERROR if len(offsets) == 1 else EventPriority.WARNING
+        logs: list[str] = []
+        journal_logs: dict[str, str] = {}
+        json_entries: list[JournalJsonEntry] = []
+        failures = 0
+        for boot in offsets:
+            journal_log = self._read_with_journalctl(boot, failure_priority=failure_priority)
+            journal_json = self._read_with_journalctl_json(boot, failure_priority=failure_priority)
+            if not journal_log:
+                failures += 1
+                continue
+            label = "current" if boot is None else str(boot)
+            journal_logs[label] = journal_log
+            if len(offsets) > 1:
+                logs.append(f"===== boot {label} =====\n{journal_log}")
+            else:
+                logs.append(journal_log)
+            if journal_json:
+                json_entries.extend(journal_json)
 
-        if journal_log:
-            data = JournalData(
-                journal_log=journal_log,
-                journal_content_json=journal_json if journal_json else [],
-            )
+        if not logs:
+            self.result.status = ExecutionStatus.ERROR
+            self.result.message = "Could not read journalctl data"
+            return self.result, None
+
+        if failures:
+            self.result.status = ExecutionStatus.WARNING
+            self.result.message = f"Journal data collected for {len(logs)} of {len(offsets)} boots"
+        else:
             self.result.message = self.result.message or "Journal data collected"
-            return self.result, data
-        return self.result, None
+        json_entries.sort(key=_entry_sort_key)
+        return self.result, JournalData(
+            journal_log="\n".join(logs),
+            journal_logs=journal_logs,
+            journal_content_json=json_entries,
+        )

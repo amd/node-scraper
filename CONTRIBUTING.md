@@ -99,5 +99,12 @@ command strings on `*Collector` / `*Analyzer` classes as `CMD` or `CMD_*`, and
 using `pydantic.Field(..., description=...)` on args models. The
 `plugin-convention-warnings` hook in pre-commit runs
 [`.github/scripts/plugin_convention_warnings.py`](.github/scripts/plugin_convention_warnings.py)
-to flag violations (warnings only); read the script’s module docstring for the
-exact rules.
+to flag naming and args-description violations (warnings only); read the script’s
+module docstring for the exact rules.
+
+The `shell-quote-check` hook runs the same script with `--mode shell-quote` and
+**blocks the commit** when a collector or analyzer interpolates user-controlled
+values (`args.*`, `cmd_spec.*`, or `url` / `*_path` / `*_file` parameters) into a
+shell command without `shell_quote(...)` from `nodescraper.utils`. If a value is
+intentionally passed through unquoted, end the line with
+`# shell-quote: ignore`.

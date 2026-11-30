@@ -25,7 +25,7 @@
 ###############################################################################
 import re
 from enum import Enum
-from typing import Any, Mapping, Optional, Union
+from typing import Any, ClassVar, Literal, Mapping, Optional, Union
 
 from pydantic import (
     AliasChoices,
@@ -40,11 +40,13 @@ from pydantic import (
 from nodescraper.models.datamodel import DataModel, FileModel
 from nodescraper.utils import find_annotation_in_container
 
+NA_STR = "N/A"
+NA_LITERAL = Literal["N/A"]
 _NUM_UNIT_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)(?:\s*([A-Za-z%/][A-Za-z0-9%/._-]*))?\s*$")
 
 
 def _value_unit_is_na(x: Any) -> bool:
-    return x is None or (isinstance(x, str) and x.strip().upper() in {"N/A", "NA", ""})
+    return x is None or (isinstance(x, str) and x.strip().upper() in {NA_STR, "NA", ""})
 
 
 def _coerce_value_unit_raw(v: Any) -> Any:
@@ -81,7 +83,7 @@ def _coerce_value_unit_raw(v: Any) -> Any:
 
 
 def na_to_none(values: Union[int, str]):
-    if values == "N/A":
+    if values == NA_STR:
         return None
     return values
 
@@ -89,7 +91,7 @@ def na_to_none(values: Union[int, str]):
 def na_to_none_list(values: list[Union[int, str, None]]) -> list[Union[int, str, None]]:
     ret_list: list[Union[int, str, None]] = values.copy()
     for i in range(len(ret_list)):
-        if ret_list[i] == "N/A":
+        if ret_list[i] == NA_STR:
             ret_list[i] = None
     return ret_list
 
@@ -99,14 +101,14 @@ def na_to_none_dict(values: object) -> Optional[dict[str, Any]]:
     Accepts None; returns None for 'N/A'/'NA'/'' or non-mapping inputs."""
     if values is None:
         return None
-    if isinstance(values, str) and values.strip().upper() in {"N/A", "NA", ""}:
+    if isinstance(values, str) and values.strip().upper() in {NA_STR, "NA", ""}:
         return None
     if not isinstance(values, Mapping):
         return None
 
     out: dict[str, Any] = {}
     for k, v in values.items():
-        if isinstance(v, str) and v.strip().upper() in {"N/A", "NA", ""}:
+        if isinstance(v, str) and v.strip().upper() in {NA_STR, "NA", ""}:
             out[k] = None
         else:
             out[k] = v
@@ -183,6 +185,29 @@ def coerce_value_unit_input(v: Any) -> Any:
     return _coerce_value_unit_raw(v)
 
 
+_SPACED_UNIT_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s+(.+?)\s*$")
+
+
+def coerce_spaced_unit_value_unit_input(v: Any) -> Any:
+    """Similar to ``coerce_value_unit_input``, but for units containing a space
+    (e.g. amd-smi's ``"0.0 Degrees C"``).
+
+    ``_NUM_UNIT_RE`` disallows whitespace inside the unit portion
+    so a multi-word unit falls through to being stored verbatim as
+    ``value``.
+    """
+    if v is None:
+        return None
+    if isinstance(v, ValueUnit):
+        return v
+    if isinstance(v, str) and not _value_unit_is_na(v):
+        m = _SPACED_UNIT_RE.match(v.strip())
+        if m:
+            num, unit = m.groups()
+            return {"value": float(num) if "." in num else int(num), "unit": unit}
+    return coerce_value_unit_input(v)
+
+
 # Process
 class ProcessMemoryUsage(BaseModel):
     gtt_mem: Optional[ValueUnit]
@@ -216,7 +241,7 @@ class EccState(Enum):
     SING_C = "SING_C"
     MULT_UC = "MULT_UC"
     POISON = "POISON"
-    NA = "N/A"
+    NA = NA_STR
 
 
 class ProcessListItem(BaseModel):
@@ -301,6 +326,31 @@ class Partition(BaseModel):
     compute_partition: list[PartitionCompute] = Field(default_factory=list)
 
 
+_GFX_ARCHITECTURE = {
+    "gfx900": "GCN5.0",
+    "gfx906": "GCN5.1",
+    "gfx908": "CDNA",
+    "gfx90a": "CDNA2",
+    "gfx942": "CDNA3",
+    "gfx950": "CDNA4",
+    "gfx1250": "CDNA5",
+}
+
+
+def gpu_architecture(target_graphics_version: Optional[str]) -> Optional[str]:
+    """Label a gfx id with its GPU architecture generation.
+
+    Args:
+        target_graphics_version: amd-smi target graphics version, such as gfx950.
+
+    Returns:
+        The architecture label, or None when the id is missing or unknown.
+    """
+    if not target_graphics_version:
+        return None
+    return _GFX_ARCHITECTURE.get(target_graphics_version.strip().casefold())
+
+
 ### STATIC DATA ###
 class StaticAsic(BaseModel):
     market_name: str
@@ -314,6 +364,15 @@ class StaticAsic(BaseModel):
     oam_id: Union[int, str]  # can be N/A
     num_compute_units: Union[int, str]  # can be N/A
     target_graphics_version: str
+
+    @computed_field
+    def architecture(self) -> Optional[str]:
+        """GPU architecture generation derived from the gfx id.
+
+        Returns:
+            The architecture label, or None when the gfx id is unknown.
+        """
+        return gpu_architecture(self.target_graphics_version)
 
 
 class StaticBus(AmdSmiBaseModel):
@@ -418,13 +477,13 @@ def _normalize_static_ppt_block(val: object) -> object:
     """Drop N/A-only ``ppt0``/``ppt1`` blocks; pass through already-parsed models."""
     if val is None:
         return None
-    if isinstance(val, str) and val.strip().upper() in {"N/A", "NA", ""}:
+    if isinstance(val, str) and val.strip().upper() in {NA_STR, "NA", ""}:
         return None
     if not isinstance(val, dict):
         return val
     out: dict[str, Any] = {}
     for key, raw in val.items():
-        if isinstance(raw, str) and raw.strip().upper() in {"N/A", "NA", ""}:
+        if isinstance(raw, str) and raw.strip().upper() in {NA_STR, "NA", ""}:
             continue
         if raw is not None:
             out[key] = raw
@@ -498,7 +557,9 @@ class StaticXgmiPlpd(BaseModel):
 
 
 class StaticNuma(BaseModel):
-    node: int
+    model_config = ConfigDict(extra="allow")
+
+    node: Union[int, str]  # can be N/A
     affinity: Union[int, str]  # can be N/A
 
 
@@ -974,6 +1035,249 @@ class EccData(BaseModel):
     )(na_to_none)
 
 
+def _match_known_rails_case_insensitive(rail_set: frozenset[str], data: Any) -> Any:
+    """Rename dict keys to their canonical-cased rail name when their upper-cased
+    form matches an entry in ``rail_set`` (the known, already-uppercase rail names)."""
+    if not isinstance(data, dict):
+        return data
+    out = dict(data)
+    for key in list(out.keys()):
+        upper_key = key.upper()
+        if upper_key in rail_set and upper_key not in out:
+            out[upper_key] = out.pop(key)
+    return out
+
+
+class MetricClockRails(BaseModel):
+    """Enumerated, typed view of the known ``AmdSmiMetric.clock`` rails."""
+
+    model_config = ConfigDict(extra="allow")
+
+    RAIL_NAMES: ClassVar[tuple[str, ...]] = (
+        "GFX_0",
+        "GFX_1",
+        "GFX_2",
+        "GFX_3",
+        "GFX_4",
+        "GFX_5",
+        "GFX_6",
+        "GFX_7",
+        "MEM_0",
+        "VCLK_0",
+        "VCLK_1",
+        "VCLK_2",
+        "VCLK_3",
+        "DCLK_0",
+        "DCLK_1",
+        "DCLK_2",
+        "DCLK_3",
+        "SOCCLK_0",
+        "FCLK_0",
+        "UCLK_AID",
+        "SOCCLKS_MID",
+    )
+    _RAIL_SET: ClassVar[frozenset[str]] = frozenset(RAIL_NAMES)
+
+    GFX_0: Optional[MetricClockData] = None
+    GFX_1: Optional[MetricClockData] = None
+    GFX_2: Optional[MetricClockData] = None
+    GFX_3: Optional[MetricClockData] = None
+    GFX_4: Optional[MetricClockData] = None
+    GFX_5: Optional[MetricClockData] = None
+    GFX_6: Optional[MetricClockData] = None
+    GFX_7: Optional[MetricClockData] = None
+    MEM_0: Optional[MetricClockData] = None
+    VCLK_0: Optional[MetricClockData] = None
+    VCLK_1: Optional[MetricClockData] = None
+    VCLK_2: Optional[MetricClockData] = None
+    VCLK_3: Optional[MetricClockData] = None
+    DCLK_0: Optional[MetricClockData] = None
+    DCLK_1: Optional[MetricClockData] = None
+    DCLK_2: Optional[MetricClockData] = None
+    DCLK_3: Optional[MetricClockData] = None
+    SOCCLK_0: Optional[MetricClockData] = None
+    FCLK_0: Optional[MetricClockData] = None
+    UCLK_AID: Optional[dict[str, Optional[ValueUnit]]] = None
+    SOCCLKS_MID: Optional[dict[str, Optional[ValueUnit]]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _match_rails(cls, data: Any) -> Any:
+        return _match_known_rails_case_insensitive(cls._RAIL_SET, data)
+
+    @field_validator("UCLK_AID", "SOCCLKS_MID", mode="before")
+    @classmethod
+    def _coerce_submap(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        return {k: coerce_value_unit_input(val) for k, val in v.items()}
+
+
+class MetricGpuBoardTemperature(BaseModel):
+    """Known ``gpu_board.temperature`` rails (ROCm 7.1+ ``metric`` JSON).
+
+    Each rail is independently optional and N/A-tolerant.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    RAIL_NAMES: ClassVar[tuple[str, ...]] = (
+        "NODE_RETIMER_X",
+        "NODE_OAM_X_IBC",
+        "NODE_OAM_X_IBC_2",
+        "NODE_OAM_X_VDD18_VR",
+        "NODE_OAM_X_04_HBM_B_VR",
+        "NODE_OAM_X_04_HBM_D_VR",
+        "VDDCR_VDD0",
+        "VDDCR_VDD1",
+        "VDDCR_VDD2",
+        "VDDCR_VDD3",
+        "VDDCR_SOC_A",
+        "VDDCR_SOC_C",
+        "VDDCR_SOCIO_A",
+        "VDDCR_SOCIO_C",
+        "VDD_085_HBM",
+        "VDDCR_11_HBM_B",
+        "VDDCR_11_HBM_D",
+        "VDD_USR",
+        "VDDIO_11_E32",
+        "VDDIO_04_HBM_B",
+        "VDDIO_04_HBM_D",
+        "VDDCR_075_HBM_B",
+        "VDDCR_075_HBM_D",
+        "VDDIO_11_GTA_A",
+        "VDDIO_11_GTA_C",
+        "VDDAN_075_GTA_A",
+        "VDDAN_075_GTA_C",
+        "VDDCR_075_UCIE",
+        "VDDIO_065_UCIEAA",
+        "VDDIO_065_UCIEAM_A",
+        "VDDIO_065_UCIEAM_C",
+        "VDDAN_075",
+    )
+    _RAIL_SET: ClassVar[frozenset[str]] = frozenset(RAIL_NAMES)
+
+    NODE_RETIMER_X: Optional[ValueUnit] = None
+    NODE_OAM_X_IBC: Optional[ValueUnit] = None
+    NODE_OAM_X_IBC_2: Optional[ValueUnit] = None
+    NODE_OAM_X_VDD18_VR: Optional[ValueUnit] = None
+    NODE_OAM_X_04_HBM_B_VR: Optional[ValueUnit] = None
+    NODE_OAM_X_04_HBM_D_VR: Optional[ValueUnit] = None
+    VDDCR_VDD0: Optional[ValueUnit] = None
+    VDDCR_VDD1: Optional[ValueUnit] = None
+    VDDCR_VDD2: Optional[ValueUnit] = None
+    VDDCR_VDD3: Optional[ValueUnit] = None
+    VDDCR_SOC_A: Optional[ValueUnit] = None
+    VDDCR_SOC_C: Optional[ValueUnit] = None
+    VDDCR_SOCIO_A: Optional[ValueUnit] = None
+    VDDCR_SOCIO_C: Optional[ValueUnit] = None
+    VDD_085_HBM: Optional[ValueUnit] = None
+    VDDCR_11_HBM_B: Optional[ValueUnit] = None
+    VDDCR_11_HBM_D: Optional[ValueUnit] = None
+    VDD_USR: Optional[ValueUnit] = None
+    VDDIO_11_E32: Optional[ValueUnit] = None
+    VDDIO_04_HBM_B: Optional[ValueUnit] = None
+    VDDIO_04_HBM_D: Optional[ValueUnit] = None
+    VDDCR_075_HBM_B: Optional[ValueUnit] = None
+    VDDCR_075_HBM_D: Optional[ValueUnit] = None
+    VDDIO_11_GTA_A: Optional[ValueUnit] = None
+    VDDIO_11_GTA_C: Optional[ValueUnit] = None
+    VDDAN_075_GTA_A: Optional[ValueUnit] = None
+    VDDAN_075_GTA_C: Optional[ValueUnit] = None
+    VDDCR_075_UCIE: Optional[ValueUnit] = None
+    VDDIO_065_UCIEAA: Optional[ValueUnit] = None
+    VDDIO_065_UCIEAM_A: Optional[ValueUnit] = None
+    VDDIO_065_UCIEAM_C: Optional[ValueUnit] = None
+    VDDAN_075: Optional[ValueUnit] = None
+
+    _rail_value_unit = field_validator(*RAIL_NAMES, mode="before")(coerce_value_unit_input)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _match_rails(cls, data: Any) -> Any:
+        return _match_known_rails_case_insensitive(cls._RAIL_SET, data)
+
+
+class MetricGpuBoard(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    temperature: Optional[MetricGpuBoardTemperature] = None
+
+    na_validator = field_validator("temperature", mode="before")(na_to_none)
+
+
+class MetricBaseBoardTemperature(BaseModel):
+    """Known ``base_board.temperature`` (UBB) rails (ROCm 7.1+ ``metric`` JSON)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    RAIL_NAMES: ClassVar[tuple[str, ...]] = (
+        "UBB_FPGA",
+        "UBB_FRONT",
+        "UBB_BACK",
+        "UBB_OAM1",
+        "UBB_OAM7",
+        "UBB_IBC",
+        "UBB_UFPGA",
+        "UBB_FPGA_0V72_VR",
+        "UBB_FPGA_3V3_VR",
+        "OAM_0_1_HSC",
+        "OAM_2_3_HSC",
+        "OAM_4_5_HSC",
+        "OAM_6_7_HSC",
+        "OAM_0_1_2_3_3V3_VR",
+        "OAM_4_5_6_7_3V3_VR",
+        "IBC",
+        "IBC_HSC",
+        "RETIMER_0_1_0V9_VR",
+        "RETIMER_2_3_0V9_VR",
+        "RETIMER_4_5_0V9_VR",
+        "RETIMER_6_7_0V9_VR",
+        "RETIMER_0_1_2_3_1V2_VR",
+        "RETIMER_4_5_6_7_1V2_VR",
+    )
+    _RAIL_SET: ClassVar[frozenset[str]] = frozenset(RAIL_NAMES)
+
+    UBB_FPGA: Optional[ValueUnit] = None
+    UBB_FRONT: Optional[ValueUnit] = None
+    UBB_BACK: Optional[ValueUnit] = None
+    UBB_OAM1: Optional[ValueUnit] = None
+    UBB_OAM7: Optional[ValueUnit] = None
+    UBB_IBC: Optional[ValueUnit] = None
+    UBB_UFPGA: Optional[ValueUnit] = None
+    UBB_FPGA_0V72_VR: Optional[ValueUnit] = None
+    UBB_FPGA_3V3_VR: Optional[ValueUnit] = None
+    OAM_0_1_HSC: Optional[ValueUnit] = None
+    OAM_2_3_HSC: Optional[ValueUnit] = None
+    OAM_4_5_HSC: Optional[ValueUnit] = None
+    OAM_6_7_HSC: Optional[ValueUnit] = None
+    OAM_0_1_2_3_3V3_VR: Optional[ValueUnit] = None
+    OAM_4_5_6_7_3V3_VR: Optional[ValueUnit] = None
+    IBC: Optional[ValueUnit] = None
+    IBC_HSC: Optional[ValueUnit] = None
+    RETIMER_0_1_0V9_VR: Optional[ValueUnit] = None
+    RETIMER_2_3_0V9_VR: Optional[ValueUnit] = None
+    RETIMER_4_5_0V9_VR: Optional[ValueUnit] = None
+    RETIMER_6_7_0V9_VR: Optional[ValueUnit] = None
+    RETIMER_0_1_2_3_1V2_VR: Optional[ValueUnit] = None
+    RETIMER_4_5_6_7_1V2_VR: Optional[ValueUnit] = None
+
+    _rail_value_unit = field_validator(*RAIL_NAMES, mode="before")(coerce_value_unit_input)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _match_rails(cls, data: Any) -> Any:
+        return _match_known_rails_case_insensitive(cls._RAIL_SET, data)
+
+
+class MetricBaseBoard(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    temperature: Optional[MetricBaseBoardTemperature] = None
+
+    na_validator = field_validator("temperature", mode="before")(na_to_none)
+
+
 class AmdSmiMetric(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -992,11 +1296,11 @@ class AmdSmiMetric(BaseModel):
     energy: Optional[MetricEnergy]
     mem_usage: MetricMemUsage
     throttle: MetricThrottle
-    gpuboard: Optional[Union[dict[str, Any], str]] = Field(
+    gpuboard: Optional[Union[MetricGpuBoard, str]] = Field(
         default=None,
         validation_alias=AliasChoices("gpuboard", "gpu_board"),
     )
-    baseboard: Optional[Union[dict[str, Any], str]] = Field(
+    baseboard: Optional[Union[MetricBaseBoard, str]] = Field(
         default=None,
         validation_alias=AliasChoices("baseboard", "base_board"),
     )
@@ -1009,12 +1313,32 @@ class AmdSmiMetric(BaseModel):
     def _normalize_clock(cls, clock: Any) -> Any:
         return _normalize_metric_clock_map(clock)
 
+    @computed_field
+    def clock_rails(self) -> MetricClockRails:
+        """Enumerated view of clock catching a dropped/renamed known rail."""
+        return MetricClockRails.model_validate(self.clock or {})
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_metric_input(cls, value: object) -> object:
+        """Normalize one metric object before field validation.
+
+        Args:
+            value: Raw metric input.
+
+        Returns:
+            The input, with per-block clocks and the PCIe count alias normalized.
+        """
+        if isinstance(value, dict):
+            return normalize_amdsmi_metric_dict(value)
+        return value
+
     @field_validator("ecc_blocks", mode="before")
     @classmethod
     def validate_ecc_blocks(cls, value: Union[dict[str, EccData], str]) -> dict[str, EccData]:
         """Validate the ecc_blocks field."""
         if isinstance(value, str):
-            # If it's a string, we assume it's "N/A" and return an empty dict
+            # If it's a string, we assume it's NA_STR and return an empty dict
             return {}
         return value
 
@@ -1022,7 +1346,7 @@ class AmdSmiMetric(BaseModel):
     @classmethod
     def validate_energy(cls, value: Optional[Any]) -> Optional[MetricEnergy]:
         """Validate the energy field."""
-        if value == "N/A" or value is None:
+        if value == NA_STR or value is None:
             return None
         return value
 
@@ -1035,6 +1359,7 @@ class LinkStatusTable(Enum):
     DOWN = "D"
     DISABLED = "X"
     SELF = "SELF"
+    NA = NA_STR
 
 
 class BiDirectionalTable(Enum):
@@ -1066,6 +1391,8 @@ class AccessTable(Enum):
 
 
 # XGMI
+
+
 class XgmiLink(BaseModel):
     gpu: int
     bdf: str
@@ -1144,6 +1471,473 @@ class Topo(BaseModel):
     links: list[TopoLink]
 
 
+# FABRIC
+
+
+class FabricInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    bdf: Optional[str] = None
+    version: Optional[int] = None
+    accelerator_id: Optional[int] = None
+    fabric_type: Optional[str] = None
+    bandwidth: Optional[ValueUnit] = None
+    latency: Optional[ValueUnit] = None
+    ppod_id: Optional[str] = None
+    ppod_size: Optional[int] = None
+    vpod_id: Optional[int] = None
+    vpod_size: Optional[int] = None
+    local_accelerators: Optional[Union[str, list[str]]] = None
+    local_active_accelerators: Optional[list[str]] = None
+    addr_mode: Optional[str] = None
+    accel_state: Optional[str] = None
+
+    na_validator = field_validator(
+        "bdf",
+        "version",
+        "accelerator_id",
+        "fabric_type",
+        "ppod_id",
+        "ppod_size",
+        "vpod_id",
+        "vpod_size",
+        "local_accelerators",
+        "local_active_accelerators",
+        "addr_mode",
+        "accel_state",
+        mode="before",
+    )(na_to_none)
+
+    value_unit_validator = field_validator("bandwidth", "latency", mode="before")(
+        coerce_value_unit_input
+    )
+
+
+class Fabric(BaseModel):
+    """Per GPU fabric data from ``amd-smi fabric``.
+
+    ``fabric_telemetry`` is intentionally not collected for now as it is very large.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    gpu: int
+    bdf: Optional[str] = None
+    fabric_info: Optional[FabricInfo] = None
+
+    na_validator = field_validator("bdf", "fabric_info", mode="before")(na_to_none)
+
+
+# NODE
+
+
+class NodePowerManagement(BaseModel):
+    """``node[].node.power_management`` (NODE_TOTAL_POWER)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    limit: Optional[ValueUnit] = None
+    status: Optional[str] = None
+    threshold: Optional[ValueUnit] = None
+
+    na_validator = field_validator("status", mode="before")(na_to_none)
+    _value_unit = field_validator("limit", "threshold", mode="before")(coerce_value_unit_input)
+
+
+class NodeGtt(BaseModel):
+    """``node[].node.gtt`` (GTT_SIZE). Plain numbers, not value+unit dicts."""
+
+    model_config = ConfigDict(extra="allow")
+
+    size_gb: Optional[float] = None
+    size_pages: Optional[float] = None
+
+    na_validator = field_validator("size_gb", "size_pages", mode="before")(na_to_none)
+
+
+class NodeBaseBoard(BaseModel):
+    """``node[].node.base_board`` (named chassis temperature sensors)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    temperature: dict[str, ValueUnit] = Field(default_factory=dict)
+
+    _value_unit = field_validator("temperature", mode="before")(
+        lambda v: (
+            {k: coerce_value_unit_input(val) for k, val in v.items()} if isinstance(v, dict) else v
+        )
+    )
+
+
+class NodeData(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    power_management: Optional[NodePowerManagement] = None
+    base_board: Optional[NodeBaseBoard] = None
+    gtt: Optional[NodeGtt] = None
+
+
+class NodeInfo(BaseModel):
+    """One entry from ``amd-smi node --json``: a top-level array of
+    ``{"node": {...}}`` objects."""
+
+    model_config = ConfigDict(extra="allow")
+
+    node: Optional[NodeData] = None
+
+
+# CPU / CORE
+
+
+class CoreMetric(BaseModel):
+    """Per-core data from ``amd-smi metric --core all --json``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    core: int
+    boost_limit: Optional[ValueUnit] = None
+    curr_active_freq_core_limit: Optional[ValueUnit] = None
+    core_energy: Optional[ValueUnit] = None
+    ccd_power: Optional[ValueUnit] = None
+    floor_limit: Optional[ValueUnit] = None
+    eff_floor_limit: Optional[ValueUnit] = None
+
+    _value_unit = field_validator(
+        "boost_limit",
+        "curr_active_freq_core_limit",
+        "core_energy",
+        "ccd_power",
+        "floor_limit",
+        "eff_floor_limit",
+        mode="before",
+    )(coerce_value_unit_input)
+
+
+class CpuMetricPower(BaseModel):
+    """``power_metrics`` group; JSON keys have literal spaces, not underscores."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    socket_power: Optional[ValueUnit] = Field(default=None, alias="socket power")
+    socket_power_limit: Optional[ValueUnit] = Field(default=None, alias="socket power limit")
+    socket_max_power_limit: Optional[ValueUnit] = Field(
+        default=None, alias="socket max power limit"
+    )
+
+    _value_unit = field_validator(
+        "socket_power", "socket_power_limit", "socket_max_power_limit", mode="before"
+    )(coerce_value_unit_input)
+
+
+class CpuMetricProchot(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    prochot_status: Optional[int] = None
+
+
+class CpuMetricFreqFclkMemclk(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    fclk: Optional[ValueUnit] = None
+    mclk: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("fclk", "mclk", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricFreqActiveLimit(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    freq: Optional[ValueUnit] = None
+    freq_src: Optional[str] = None
+
+    _value_unit = field_validator("freq", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricFreqRange(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    max_socket_freq: Optional[ValueUnit] = None
+    min_socket_freq: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("max_socket_freq", "min_socket_freq", mode="before")(
+        coerce_value_unit_input
+    )
+
+
+class CpuMetricFreq(BaseModel):
+    """``freq_metrics`` group"""
+
+    model_config = ConfigDict(extra="allow")
+
+    fclkmemclk: Optional[CpuMetricFreqFclkMemclk] = None
+    cclkfreqlimit: Optional[ValueUnit] = None
+    soc_current_active_freq_limit: Optional[CpuMetricFreqActiveLimit] = None
+    soc_freq_range: Optional[CpuMetricFreqRange] = None
+
+    _value_unit = field_validator("cclkfreqlimit", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricC0Residency(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    residency: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("residency", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricSviTelemetry(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    power: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("power", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricPwrEffMode(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    mode: Optional[str] = None
+
+
+class CpuMetricVersion(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    version: Optional[int] = None
+
+
+class CpuMetricTable(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    cpu_family: Optional[int] = None
+    cpu_model: Optional[int] = None
+    response: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("response", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricSocketEnergy(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    response: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("response", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricDdrBandwidthResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    ddr_bw_max_bw: Optional[ValueUnit] = None
+    ddr_bw_utilized_bw: Optional[ValueUnit] = None
+    ddr_bw_utilized_pct: Optional[ValueUnit] = None
+
+    _value_unit = field_validator(
+        "ddr_bw_max_bw", "ddr_bw_utilized_bw", "ddr_bw_utilized_pct", mode="before"
+    )(coerce_value_unit_input)
+
+
+class CpuMetricDdrBandwidth(BaseModel):
+    """``ddr_bandwidth`` nests its payload one level deeper than the other
+    ``response``-wrapped groups"""
+
+    model_config = ConfigDict(extra="allow")
+
+    response: Optional[CpuMetricDdrBandwidthResponse] = None
+
+    na_validator = field_validator("response", mode="before")(na_to_none)
+
+
+class CpuMetricCpuTemp(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    response: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("response", mode="before")(coerce_value_unit_input)
+
+
+class CpuMetricXgmiPstateRange(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    min_pstate: Optional[int] = None
+    max_pstate: Optional[int] = None
+
+    na_validator = field_validator("min_pstate", "max_pstate", mode="before")(na_to_none)
+
+
+class CpuMetricEnabledCommands(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    READ_ENABLED_COMMANDS_BITMASK0: Optional[Union[int, str]] = None
+    READ_ENABLED_COMMANDS_BITMASK1: Optional[Union[int, str]] = None
+    READ_ENABLED_COMMANDS_BITMASK2: Optional[Union[int, str]] = None
+    WRITE_ENABLED_COMMANDS_BITMASK0: Optional[Union[int, str]] = None
+    WRITE_ENABLED_COMMANDS_BITMASK1: Optional[Union[int, str]] = None
+    WRITE_ENABLED_COMMANDS_BITMASK2: Optional[Union[int, str]] = None
+
+    na_validator = field_validator(
+        "READ_ENABLED_COMMANDS_BITMASK0",
+        "READ_ENABLED_COMMANDS_BITMASK1",
+        "READ_ENABLED_COMMANDS_BITMASK2",
+        "WRITE_ENABLED_COMMANDS_BITMASK0",
+        "WRITE_ENABLED_COMMANDS_BITMASK1",
+        "WRITE_ENABLED_COMMANDS_BITMASK2",
+        mode="before",
+    )(na_to_none)
+
+
+class CpuMetric(BaseModel):
+    """Per-CPU-socket data from ``amd-smi metric --cpu all --json``."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    cpu: int
+    power_metrics: Optional[CpuMetricPower] = None
+    prochot: Optional[CpuMetricProchot] = None
+    freq_metrics: Optional[CpuMetricFreq] = None
+    c0_residency: Optional[CpuMetricC0Residency] = None
+    svi_telemetry_all_rails: Optional[CpuMetricSviTelemetry] = None
+    pwr_eff_mode: Optional[CpuMetricPwrEffMode] = None
+    metric_version: Optional[CpuMetricVersion] = None
+    metrics_table: Optional[CpuMetricTable] = None
+    socket_energy: Optional[CpuMetricSocketEnergy] = None
+    ddr_bandwidth: Optional[CpuMetricDdrBandwidth] = None
+    cpu_temp: Optional[CpuMetricCpuTemp] = None
+    xgmi_pstate_range: Optional[CpuMetricXgmiPstateRange] = None
+    railisofreq_policy: Optional[ValueUnit] = None
+    dfcstate_ctrl: Optional[ValueUnit] = None
+    pc6_enable: Optional[ValueUnit] = None
+    cc6_enable: Optional[ValueUnit] = None
+    tdelta: Optional[ValueUnit] = None
+    enabled_commands: Optional[CpuMetricEnabledCommands] = None
+    sdps_limit: Optional[ValueUnit] = None
+
+    _value_unit = field_validator(
+        "railisofreq_policy",
+        "dfcstate_ctrl",
+        "pc6_enable",
+        "cc6_enable",
+        "tdelta",
+        "sdps_limit",
+        mode="before",
+    )(coerce_value_unit_input)
+
+
+class CpuDimmPowConsumption(BaseModel):
+    """Per-DIMM data from ``amd-smi metric --cpu-dimm-pow-consumption DIMM_ADDR --json``.
+
+    ``dimm_addr`` is the address the collector queried with, not the (unreliable) echoed value.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    cpu: int
+    dimm_addr: int
+    dimm_power_consumed: Optional[ValueUnit] = None
+    dimm_power_update_rate: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("dimm_power_consumed", "dimm_power_update_rate", mode="before")(
+        coerce_value_unit_input
+    )
+
+
+class CpuDimmThermalSensor(BaseModel):
+    """Per-DIMM data from ``amd-smi metric --cpu-dimm-thermal-sensor DIMM_ADDR --json``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cpu: int
+    dimm_addr: int
+    dimm_thermal_sensor_value: Optional[int] = None
+    dimm_thermal_update_rate: Optional[ValueUnit] = None
+    dimm_thermal_temperature: Optional[ValueUnit] = None
+
+    na_validator = field_validator("dimm_thermal_sensor_value", mode="before")(na_to_none)
+    _value_unit = field_validator("dimm_thermal_update_rate", mode="before")(
+        coerce_value_unit_input
+    )
+    _temperature_value_unit = field_validator("dimm_thermal_temperature", mode="before")(
+        coerce_spaced_unit_value_unit_input
+    )
+
+
+class CpuDimmTempRangeRate(BaseModel):
+    """Per-DIMM data from ``amd-smi metric --cpu-dimm-temp-range-rate DIMM_ADDR --json``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cpu: int
+    dimm_addr: int
+    dimm_temperature_range: Optional[int] = None
+    dimm_refresh_rate: Optional[int] = None
+
+    na_validator = field_validator("dimm_temperature_range", "dimm_refresh_rate", mode="before")(
+        na_to_none
+    )
+
+
+class CpuSvi3VrControllerTemp(BaseModel):
+    """Per-rail data from ``amd-smi metric --cpu-svi3-vr-controller-temp TYPE [RAIL_INDEX] --json``.
+
+    ``rail_type``/``rail_index`` are the arguments the collector queried with
+    (0=HottestRail/1=IndividualRail; rail 0-4 maps to VDDCR_CPU0, VDDCR_CPU1,
+    VDDCR_SOC, VDDIO, VDDIO_MEM_S3).
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    cpu: int
+    rail_type: int
+    rail_index: Optional[int] = None
+    rail_selection: Optional[str] = Field(default=None, alias="RAIL_SELECTION")
+    reported_rail_index: Optional[int] = Field(default=None, alias="RAIL_INDEX")
+    temperature: Optional[ValueUnit] = Field(default=None, alias="TEMPERATURE")
+
+    na_validator = field_validator("rail_selection", "reported_rail_index", mode="before")(
+        na_to_none
+    )
+    _value_unit = field_validator("temperature", mode="before")(coerce_value_unit_input)
+
+
+class CpuXgmiBandwidth(BaseModel):
+    """Per-link data from ``amd-smi metric --cpu-xgmi-bandwidth XGMI_BW LINKID_NAME --json``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cpu: int
+    xgmi_bw: int
+    link_id: str
+    band_width: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("band_width", mode="before")(coerce_value_unit_input)
+
+
+class CpuIoBandwidth(BaseModel):
+    """Per-link data from ``amd-smi metric --cpu-io-bandwidth IO_BW LINKID_NAME --json``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cpu: int
+    io_bw: int
+    link_id: str
+    band_width: Optional[ValueUnit] = None
+
+    _value_unit = field_validator("band_width", mode="before")(coerce_value_unit_input)
+
+
+class CpuLclkDpmLevel(BaseModel):
+    """Per-NBIO data from ``amd-smi metric --cpu-lclk-dpm-level NBIOID --json``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cpu: int
+    nbio_id: int
+    nbio_min_dpm_level: Optional[int] = None
+    nbio_max_dpm_level: Optional[int] = None
+
+    na_validator = field_validator("nbio_min_dpm_level", "nbio_max_dpm_level", mode="before")(
+        na_to_none
+    )
+
+
 class AmdSmiAnalysisRef(BaseModel):
     """Collector-filled summary for reference config"""
 
@@ -1189,6 +1983,19 @@ class AmdSmiDataModel(DataModel):
     metric: Optional[list[AmdSmiMetric]] = Field(default_factory=list)
     xgmi_metric: Optional[list[XgmiMetrics]] = Field(default_factory=list)
     xgmi_link: Optional[list[XgmiLinks]] = Field(default_factory=list)
+    fabric: Optional[list[Fabric]] = Field(default_factory=list)
+    node: Optional[list[NodeInfo]] = Field(default_factory=list)
+    cpu_metric: Optional[list[CpuMetric]] = Field(default_factory=list)
+    core_metric: Optional[list[CoreMetric]] = Field(default_factory=list)
+    cpu_dimm_pow_consumption: Optional[list[CpuDimmPowConsumption]] = Field(default_factory=list)
+    cpu_dimm_thermal_sensor: Optional[list[CpuDimmThermalSensor]] = Field(default_factory=list)
+    cpu_dimm_temp_range_rate: Optional[list[CpuDimmTempRangeRate]] = Field(default_factory=list)
+    cpu_svi3_vr_controller_temp: Optional[list[CpuSvi3VrControllerTemp]] = Field(
+        default_factory=list
+    )
+    cpu_xgmi_bandwidth: Optional[list[CpuXgmiBandwidth]] = Field(default_factory=list)
+    cpu_io_bandwidth: Optional[list[CpuIoBandwidth]] = Field(default_factory=list)
+    cpu_lclk_dpm_level: Optional[list[CpuLclkDpmLevel]] = Field(default_factory=list)
     cper_data: Optional[list[FileModel]] = Field(default_factory=list)
     cper_afids: dict[str, int] = Field(default_factory=dict)
 
@@ -1240,6 +2047,15 @@ class AmdSmiDataModel(DataModel):
         if self.bad_pages is None:
             return None
         for item in self.bad_pages:
+            if item.gpu == gpu:
+                return item
+        return None
+
+    def get_fabric(self, gpu: int) -> Optional[Fabric]:
+        """Get the fabric data for the given gpu id."""
+        if self.fabric is None:
+            return None
+        for item in self.fabric:
             if item.gpu == gpu:
                 return item
         return None
