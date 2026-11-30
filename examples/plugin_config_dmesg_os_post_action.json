@@ -1,0 +1,27 @@
+{
+  "name": "DmesgWithOsPostAction",
+  "desc": "Run DmesgPlugin; if any error-level event is found, run OsPlugin to capture OS state.",
+  "global_args": {},
+  "plugins": {
+    "DmesgPlugin": {
+      "collection": true,
+      "analysis": true
+    }
+  },
+  "result_collators": {},
+  "post_action_plugins": [
+    {
+      "plugin": "OsPlugin",
+      "plugin_args": {
+        "collection": true,
+        "analysis": true
+      },
+      "conditions": [
+        {
+          "plugin": "DmesgPlugin",
+          "event_priority": "ERROR"
+        }
+      ]
+    }
+  ]
+}

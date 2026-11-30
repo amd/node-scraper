@@ -1,0 +1,61 @@
+{
+  "name": "AMC Redfish plugins",
+  "desc": "Endpoint, inventory, event log, and diagnostic dumps through the BMC SSH proxy.",
+  "global_args": {},
+  "plugins": {
+    "AmcRedfishEndpointPlugin": {
+      "collection_args": {
+        "uris": [
+          "/redfish/v1/",
+          "/redfish/v1/Managers"
+        ]
+      },
+      "analysis_args": {
+        "checks": {
+          "/redfish/v1/": {
+            "RedfishVersion": { "exists": true }
+          }
+        }
+      }
+    },
+    "AmcRedfishInventoryPlugin": {
+      "collection_args": {
+        "profile": "all",
+        "max_pages": 1
+      },
+      "analysis_args": {
+        "compare_firmware": true
+      }
+    },
+    "AmcRedfishEventLogPlugin": {
+      "collection_args": {
+        "log_service_path": "redfish/v1/Systems/1/LogServices/EventLog",
+        "max_entries": 500,
+        "max_pages": 100
+      },
+      "analysis_args": {
+        "since": "2026-01-01T00:00:00Z"
+      }
+    },
+    "AmcRedfishDiagPlugin": {
+      "collection_args": {
+        "manager_ids": [],
+        "system_ids": [],
+        "collections": [
+          {
+            "root": "Managers",
+            "diagnostic_data_type": "Manager"
+          },
+          {
+            "root": "Systems",
+            "diagnostic_data_type": "OEM",
+            "oem_data_type": "AllLogs"
+          }
+        ],
+        "task_timeout_s": 600,
+        "clear_logs_after_collection": false
+      }
+    }
+  },
+  "result_collators": {}
+}

@@ -27,7 +27,7 @@
 
 from .bmc_archive_collector import BmcArchiveCollector
 from .bmc_archive_data import ArchiveCollectionResult, BmcArchiveDataModel
-from .bmc_archive_plugin import OobBmcArchivePlugin
+from .bmc_archive_plugin import OobAmcArchivePlugin, OobBmcArchivePlugin
 from .collector_args import BmcArchiveCollectorArgs, PathSpec
 
 __all__ = [
@@ -35,6 +35,7 @@ __all__ = [
     "BmcArchiveCollector",
     "BmcArchiveCollectorArgs",
     "BmcArchiveDataModel",
+    "OobAmcArchivePlugin",
     "OobBmcArchivePlugin",
     "PathSpec",
 ]

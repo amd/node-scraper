@@ -24,14 +24,31 @@
 #
 ###############################################################################
 import os
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from nodescraper.base.regexanalyzer import ErrorRegex, RegexAnalyzer, RegexEvent
-from nodescraper.enums import ExecutionStatus
+from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
 from nodescraper.models import TaskResult
 
 from .analyzer_args import RegexSearchAnalyzerArgs
 from .regex_search_data import RegexSearchData
+
+GARBLED_CHARS = "\ufffd\x00"
+
+
+def _is_garbled(text: str, min_chars: int, min_ratio: float) -> bool:
+    """Return True when NUL or replacement characters exceed both limits.
+
+    Args:
+        text: Log text to measure.
+        min_chars: Garbage count the text must exceed.
+        min_ratio: Garbage ratio of the text the count must also exceed.
+
+    Returns:
+        True when the garbage count is above the stricter of the two limits.
+    """
+    garbage = sum(ch in GARBLED_CHARS for ch in text)
+    return bool(text) and garbage > max(min_chars, len(text) * min_ratio)
 
 
 class RegexSearchAnalyzer(RegexAnalyzer[RegexSearchData, RegexSearchAnalyzerArgs]):
@@ -68,35 +85,108 @@ class RegexSearchAnalyzer(RegexAnalyzer[RegexSearchData, RegexSearchAnalyzerArgs
 
         Args:
             data: Aggregated and per-file text loaded from the user data path.
-            args: Optional pattern list and timing knobs; omitted or empty patterns skip work.
+            args: Patterns, host reachability, and the optional garbled-text check.
 
         Returns:
-            Work outcome with match events, or a not-run status when patterns are absent.
+            Work outcome with match events, or a not-run status when no check was requested.
         """
-        if args is None or not args.error_regex:
+        if args is None or (not args.error_regex and not args.check_garbled):
             self.result.status = ExecutionStatus.NOT_RAN
             self.result.message = "Analysis args need to be provided for the analyzer to run"
             return self.result
 
-        final_regex = self._convert_and_extend_error_regex(args.error_regex, [])
+        active, unevaluated = self._patterns_for_host(args.error_regex or [], args.host_alive)
+        final_regex = self._convert_and_extend_error_regex(active, []) if active else []
+        texts = self._texts(data)
 
-        if data.files:
-            for rel_path in sorted(data.files.keys()):
-                file_content = data.files[rel_path]
-                abs_source = os.path.normpath(os.path.join(data.data_root, rel_path))
+        if final_regex:
+            for content, source in texts:
                 self.result.events += self.check_all_regexes(
-                    content=file_content,
-                    source=abs_source,
+                    content=content,
+                    source=source,
                     error_regex=final_regex,
                     num_timestamps=args.num_timestamps,
                     interval_to_collapse_event=args.interval_to_collapse_event,
                 )
-        else:
-            self.result.events += self.check_all_regexes(
-                content=data.content,
-                source=data.data_root or "regex_search",
-                error_regex=final_regex,
-                num_timestamps=args.num_timestamps,
-                interval_to_collapse_event=args.interval_to_collapse_event,
-            )
+
+        if args.check_garbled:
+            if args.host_alive is None:
+                unevaluated.append("garbled")
+            elif args.host_alive is False:
+                for content, source in texts:
+                    self._report_garbled(content, source, args)
+
+        if unevaluated:
+            self.result.message = "not evaluated (host_alive not set): " + ", ".join(unevaluated)
         return self.result
+
+    def _patterns_for_host(
+        self,
+        patterns: list[dict[str, Any]],
+        host_alive: Optional[bool],
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Drop host-down patterns that do not apply to this host state.
+
+        Args:
+            patterns: User error_regex dicts. requires_host_down is removed before matching.
+            host_alive: False runs host-down patterns, True skips them, None leaves them unevaluated.
+
+        Returns:
+            Patterns to match, and labels of patterns skipped because host_alive was not set.
+        """
+        active: list[dict[str, Any]] = []
+        unevaluated: list[str] = []
+        for item in patterns:
+            raw = dict(item)
+            requires_host_down = bool(raw.pop("requires_host_down", False))
+            label = str(raw.get("message") or raw.get("regex") or "requires_host_down")
+            if requires_host_down and host_alive is None:
+                unevaluated.append(label)
+                continue
+            if requires_host_down and host_alive is not False:
+                continue
+            active.append(raw)
+        return active, unevaluated
+
+    def _texts(self, data: RegexSearchData) -> list[tuple[str, str]]:
+        """Return each loaded file, or the single content body when no file map is present.
+
+        Args:
+            data: Loaded search input.
+
+        Returns:
+            Pairs of text and the source label stored on match events.
+        """
+        if data.files:
+            return [
+                (
+                    data.files[rel_path],
+                    os.path.normpath(os.path.join(data.data_root, rel_path)),
+                )
+                for rel_path in sorted(data.files.keys())
+            ]
+        return [(data.content, data.data_root or "regex_search")]
+
+    def _report_garbled(self, content: str, source: str, args: RegexSearchAnalyzerArgs) -> None:
+        """Log one event when this text exceeds the garbage-character limits.
+
+        Args:
+            content: Text to measure.
+            source: File path or content label stored on the event.
+            args: Limits for the garbage count and ratio.
+
+        Returns:
+            None.
+        """
+        if not _is_garbled(content, args.garbled_min_chars, args.garbled_min_ratio):
+            return
+        description = "Host down and console output is garbled"
+        if source and source != "regex_search":
+            description = f"{description} [file: {source}]"
+        self._log_event(
+            category=EventCategory.PLATFORM,
+            description=description,
+            priority=EventPriority.ERROR,
+            data={"rule": "host-wedged", "source": source},
+            console_log=True,
+        )

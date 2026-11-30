@@ -31,8 +31,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from nodescraper.enums.eventpriority import EventPriority
+from nodescraper.enums.executionstatus import ExecutionStatus
 from nodescraper.enums.systeminteraction import SystemInteractionLevel
-from nodescraper.plugins.inband.amdsmi.amdsmi_collector import AmdSmiCollector
+from nodescraper.plugins.inband.amdsmi.amdsmi_collector import (
+    AmdSmiCollector,
+    _parse_afid_output,
+)
 from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     AmdSmiDataModel,
 )
@@ -266,6 +271,38 @@ def test_check_amdsmi_installed(collector):
     assert collector._check_amdsmi_installed() is True
 
 
+def test_check_amdsmi_installed_path_hit_leaves_exe_unchanged(collector, monkeypatch):
+    """Test that a PATH hit does not trigger the fallback search"""
+    mock_run_sut_cmd = MagicMock(return_value=make_cmd_result("/usr/bin/amd-smi"))
+    monkeypatch.setattr(collector, "_run_sut_cmd", mock_run_sut_cmd)
+
+    assert collector._check_amdsmi_installed() is True
+    assert collector.AMD_SMI_EXE == "amd-smi"
+    mock_run_sut_cmd.assert_called_once_with("which amd-smi")
+
+
+def test_check_amdsmi_installed_falls_back_to_rocm_path(conn_mock, system_info, monkeypatch):
+    """Test that a failed PATH lookup falls back to the known install paths"""
+    mock_run_sut_cmd = MagicMock(
+        side_effect=[
+            make_cmd_result("", "no amd-smi in /usr/bin", 1),
+            make_cmd_result("/opt/rocm/bin/amd-smi"),
+        ]
+    )
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    assert c._check_amdsmi_installed() is True
+    assert c.AMD_SMI_EXE == "/opt/rocm/bin/amd-smi"
+    for path in AmdSmiCollector.AMD_SMI_FALLBACK_PATHS:
+        assert path in mock_run_sut_cmd.call_args.args[0]
+
+
 def test_check_amdsmi_not_installed(conn_mock, system_info, monkeypatch):
     """Test when amd-smi is not installed"""
 
@@ -390,6 +427,9 @@ def test_get_static(collector):
     # VRAM
     assert s.vram.type == "HBM3"
     assert s.vram.vendor == "Micron"
+    assert s.vram.size is not None
+    assert s.vram.size.value == 65536 * 1024 * 1024
+    assert s.vram.size.unit == "B"
 
     # Cache
     assert s.cache_info is not None and len(s.cache_info) == 1
@@ -401,6 +441,14 @@ def test_get_static(collector):
         assert isinstance(s.clock, dict)
         if "clk" in s.clock and s.clock["clk"] is not None:
             assert s.clock["clk"].frequency_levels is not None
+
+
+def test_static_vram_size_reads_current_amd_smi_size(collector):
+    """amd-smi 27 reports VRAM as size.value plus a unit, not vram_size_mb."""
+    size = collector._static_vram_size({"size": {"value": 294896, "unit": "MB"}})
+    assert size is not None
+    assert size.value == 294896
+    assert size.unit == "MB"
 
 
 def test_cache_properties_parsing(collector):
@@ -491,6 +539,46 @@ def test_static_data_without_vbios_defaults_to_none(conn_mock, system_info, monk
     assert stat[0].vbios is None
 
 
+def test_static_numa_node_na(conn_mock, system_info, monkeypatch):
+    """N/A numa node is kept as a string, the same way affinity is."""
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "static -g all --json" in cmd:
+            return make_cmd_result(
+                make_json_response(
+                    [
+                        {
+                            "gpu": 0,
+                            "bus": {"bdf": "0000:0b:00.0"},
+                            "numa": {"node": "N/A", "affinity": "N/A"},
+                        },
+                        {
+                            "gpu": 1,
+                            "bus": {"bdf": "0000:0c:00.0"},
+                            "numa": {"node": 3, "affinity": 0},
+                        },
+                    ]
+                )
+            )
+        return make_cmd_result("")
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    stat = c.get_static()
+    assert stat is not None and len(stat) == 2
+    assert stat[0].numa.node == "N/A"
+    assert stat[0].numa.affinity == "N/A"
+    assert stat[1].numa.node == 3
+    assert stat[1].numa.affinity == 0
+
+
 def test_json_parse_error(conn_mock, system_info, monkeypatch):
     """Test handling of malformed JSON"""
 
@@ -520,7 +608,7 @@ def test_command_error(conn_mock, system_info, monkeypatch):
     def mock_cmd_error(cmd: str) -> MagicMock:
         if "which amd-smi" in cmd:
             return make_cmd_result("/usr/bin/amd-smi")
-        return make_cmd_result("", "Command failed", 1)
+        return make_cmd_result("Command output", "Command failed", 1)
 
     c = AmdSmiCollector(
         system_info=system_info,
@@ -534,6 +622,11 @@ def test_command_error(conn_mock, system_info, monkeypatch):
     assert data.version is None
     assert data.gpu_list == []
     assert len(result.events) > 0
+    command_error = next(
+        event for event in result.events if event.description == "Error running amd-smi command"
+    )
+    assert command_error.data["stdout"] == "Command output"
+    assert command_error.data["stderr"] == "Command failed"
 
 
 def test_multi_json_parsing(conn_mock, system_info, monkeypatch):
@@ -594,6 +687,33 @@ def test_single_json_parsing(conn_mock, system_info, monkeypatch):
     assert result[0]["tool"] == "amdsmi"
 
 
+def test_run_amd_smi_dict_appends_json_once(conn_mock, system_info, monkeypatch):
+    """Every JSON command receives one --json from the runner."""
+    seen = []
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        seen.append(cmd)
+        return make_cmd_result(make_json_response({"ok": True}))
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    assert c._run_amd_smi_dict(c.CMD_LIST) == {"ok": True}
+    assert c._run_amd_smi_dict(c.CMD_STATIC) == {"ok": True}
+    assert c._run_amd_smi_dict(c.CMD_TOPOLOGY) == {"ok": True}
+    assert c._run_amd_smi_dict("list --json") == {"ok": True}
+    assert seen == [
+        "amd-smi list --json",
+        "amd-smi static -g all --json",
+        "amd-smi topology --json",
+        "amd-smi list --json",
+    ]
+
+
 def test_get_cper_afid_success(conn_mock, system_info, monkeypatch):
     """Test successful AFID retrieval from CPER file"""
 
@@ -637,6 +757,69 @@ def test_get_cper_afid_invalid_output(conn_mock, system_info, monkeypatch):
     afid = c._get_cper_afid("/path/to/test.cper")
 
     assert afid is None
+    assert any(event.priority == EventPriority.ERROR for event in c.result.events)
+
+
+def test_get_cper_afid_table(conn_mock, system_info, monkeypatch):
+    """Test AFID retrieval when amd-smi prints a file_name and list of afids table"""
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "ras --afid --cper-file" in cmd:
+            return make_cmd_result("file_name         list of afids\ncorrected-1.cper  29\n")
+        return make_cmd_result("")
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    afid = c._get_cper_afid("/path/to/corrected-1.cper")
+    c.result.finalize()
+
+    assert afid == 29
+    assert c.result.status == ExecutionStatus.OK
+    assert not any(event.priority >= EventPriority.ERROR for event in c.result.events)
+
+
+def test_get_cper_afid_absent(conn_mock, system_info, monkeypatch):
+    """Test a dash or N/A AFID is recorded as none and does not fail the task"""
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "ras --afid --cper-file" in cmd:
+            if "boot.cper" in cmd:
+                return make_cmd_result("file_name         list of afids\nboot.cper  N/A\n")
+            return make_cmd_result("-\n")
+        return make_cmd_result("")
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    assert c._get_cper_afid("/path/to/boot.cper") is None
+    assert c._get_cper_afid("/path/to/other.cper") is None
+    c.result.finalize()
+
+    assert c.result.status == ExecutionStatus.OK
+    assert not any(event.priority >= EventPriority.ERROR for event in c.result.events)
+
+
+def test_parse_afid_output():
+    """Parse a bare AFID, an AFID table, and an absent marker."""
+    assert _parse_afid_output("12345\n") == 12345
+    assert _parse_afid_output("file_name         list of afids\ncorrected-1.cper  29\n") == 29
+    assert _parse_afid_output("file_name         list of afids\nboot.cper  N/A\n") is None
+    assert _parse_afid_output("-\n") is None
+    with pytest.raises(ValueError):
+        _parse_afid_output("not_a_number\n")
 
 
 def test_get_cper_afid_command_failure(conn_mock, system_info, monkeypatch):
@@ -832,3 +1015,625 @@ def test_collect_data_with_both_auto_and_custom_cper(conn_mock, system_info, mon
     assert data.cper_afids["auto1.cper"] == 11111
     assert "/home/user/custom.cper" in data.cper_afids
     assert data.cper_afids["/home/user/custom.cper"] == 99999
+
+
+def fabric_json_entry(gpu: int) -> dict[str, Any]:
+    """Build one `amd-smi fabric --json` entry as emitted by the tool."""
+    return {
+        "gpu": gpu,
+        "fabric": {
+            "gpu": gpu,
+            "bdf": f"{gpu + 1:04d}:01:00.0",
+            "fabric_info": {
+                "bdf": f"{gpu + 1:04d}:01:00.1",
+                "version": 4294967295,
+                "accelerator_id": 7 - gpu,
+                "fabric_type": "UALOE",
+                "bandwidth": {"value": 0, "unit": "Mb/s"},
+                "latency": {"value": 0, "unit": "ns"},
+                "ppod_id": "4c8fab1c-fb8b-42aa-92ae-ea17ca953bdb",
+                "ppod_size": 72,
+                "vpod_id": 0,
+                "vpod_size": 0,
+                "local_accelerators": "0, 0, 0, 0, 0, 0, 0, 0",
+                "local_active_accelerators": ["0, 0, 0, 0, 0, 0, 0, 0"],
+                "addr_mode": "UNKNOWN",
+                "accel_state": "UNKNOWN",
+            },
+            "fabric_telemetry": "N/A",
+        },
+    }
+
+
+def make_fabric_collector(conn_mock, system_info, monkeypatch, fabric_payload) -> AmdSmiCollector:
+    """Create a collector whose only mocked amd-smi command is `fabric`."""
+
+    def mock_run_sut_cmd(cmd: str, sudo: bool = False) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "fabric --json" in cmd:
+            if fabric_payload is None:
+                return make_cmd_result("", "fabric not supported", 1)
+            return make_cmd_result(make_json_response(fabric_payload))
+        return make_cmd_result("")
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+    return c
+
+
+def test_get_fabric(conn_mock, system_info, monkeypatch):
+    """Test fabric parsing from the nested {'gpu': n, 'fabric': {...}} output"""
+    payload = [fabric_json_entry(0), fabric_json_entry(1)]
+    c = make_fabric_collector(conn_mock, system_info, monkeypatch, payload)
+
+    fabric = c.get_fabric()
+
+    assert len(fabric) == 2
+    assert [f.gpu for f in fabric] == [0, 1]
+    assert fabric[0].bdf == "0001:01:00.0"
+    info = fabric[0].fabric_info
+    assert info is not None
+    assert info.fabric_type == "UALOE"
+    assert info.accelerator_id == 7
+    assert info.ppod_id == "4c8fab1c-fb8b-42aa-92ae-ea17ca953bdb"
+    assert info.ppod_size == 72
+    assert info.bandwidth is not None and info.bandwidth.unit == "Mb/s"
+    assert info.latency is not None and info.latency.unit == "ns"
+
+
+def test_get_fabric_drops_fabric_telemetry(conn_mock, system_info, monkeypatch):
+    """Test that the large fabric_telemetry payload is not collected"""
+    entry = fabric_json_entry(0)
+    entry["fabric"]["fabric_telemetry"] = {"links": [{"id": i} for i in range(64)]}
+    c = make_fabric_collector(conn_mock, system_info, monkeypatch, [entry])
+
+    fabric = c.get_fabric()
+
+    assert len(fabric) == 1
+    assert "fabric_telemetry" not in fabric[0].model_dump()
+
+
+def test_get_fabric_gpu_data_wrapper(conn_mock, system_info, monkeypatch):
+    """Test fabric parsing when output is wrapped in a gpu_data key"""
+    payload = {"gpu_data": [fabric_json_entry(0), fabric_json_entry(1), fabric_json_entry(2)]}
+    c = make_fabric_collector(conn_mock, system_info, monkeypatch, payload)
+
+    fabric = c.get_fabric()
+
+    assert [f.gpu for f in fabric] == [0, 1, 2]
+
+
+def test_get_fabric_flat_entry(conn_mock, system_info, monkeypatch):
+    """Test fabric parsing when entries are not nested under a fabric key"""
+    payload = [fabric_json_entry(0)["fabric"]]
+    c = make_fabric_collector(conn_mock, system_info, monkeypatch, payload)
+
+    fabric = c.get_fabric()
+
+    assert len(fabric) == 1
+    assert fabric[0].gpu == 0
+    assert fabric[0].fabric_info is not None
+
+
+def test_get_fabric_command_failure(conn_mock, system_info, monkeypatch):
+    """Test fabric returns an empty list when amd-smi fabric fails"""
+    c = make_fabric_collector(conn_mock, system_info, monkeypatch, None)
+
+    assert c.get_fabric() == []
+
+
+def test_get_fabric_na_values(conn_mock, system_info, monkeypatch):
+    """Test fabric handles N/A values reported by amd-smi"""
+    entry = fabric_json_entry(0)
+    entry["fabric"]["bdf"] = "N/A"
+    entry["fabric"]["fabric_info"] = "N/A"
+    c = make_fabric_collector(conn_mock, system_info, monkeypatch, [entry])
+
+    fabric = c.get_fabric()
+
+    assert len(fabric) == 1
+    assert fabric[0].bdf is None
+    assert fabric[0].fabric_info is None
+
+
+# NODE
+
+
+def node_json_entry(include_gtt: bool = True) -> dict[str, Any]:
+    """Build one dummy `amd-smi node --json` entry as emitted by the tool."""
+    node: dict[str, Any] = {
+        "power_management": {"limit": "N/A", "status": "N/A", "threshold": "N/A"},
+    }
+    if include_gtt:
+        node["gtt"] = {"size_gb": 100.0, "size_pages": 1000}
+    return {"node": node}
+
+
+def make_node_collector(conn_mock, system_info, monkeypatch, node_payload) -> AmdSmiCollector:
+    """Create a collector whose only mocked amd-smi command is `node`."""
+
+    def mock_run_sut_cmd(cmd: str, sudo: bool = False) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "node --json" in cmd:
+            if node_payload is None:
+                return make_cmd_result("", "node not supported", 1)
+            return make_cmd_result(make_json_response(node_payload))
+        return make_cmd_result("")
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+    return c
+
+
+def test_get_node(conn_mock, system_info, monkeypatch):
+    """Test node parsing from the {"node": {...}} array shape."""
+    payload = [node_json_entry()]
+    c = make_node_collector(conn_mock, system_info, monkeypatch, payload)
+
+    node = c.get_node()
+
+    assert len(node) == 1
+    assert node[0].node.gtt.size_gb == 100.0
+    assert node[0].node.gtt.size_pages == 1000
+    assert node[0].node.power_management.limit is None
+    assert node[0].node.power_management.status is None
+    assert node[0].node.power_management.threshold is None
+
+
+def test_get_node_missing_gtt(conn_mock, system_info, monkeypatch):
+    """gtt may be entirely absent from a node entry."""
+    payload = [node_json_entry(include_gtt=False)]
+    c = make_node_collector(conn_mock, system_info, monkeypatch, payload)
+
+    node = c.get_node()
+
+    assert len(node) == 1
+    assert node[0].node.gtt is None
+
+
+def test_get_node_command_failure(conn_mock, system_info, monkeypatch):
+    """Test get_node returns an empty list when the command fails."""
+    c = make_node_collector(conn_mock, system_info, monkeypatch, None)
+
+    assert c.get_node() == []
+
+
+def test_get_node_real_hardware_shape(conn_mock, system_info, monkeypatch):
+    """Real amd-smi reports power_management.limit/threshold as value+unit dicts
+    (not bare numbers/"N/A" strings), and includes a base_board.temperature block."""
+    payload = [
+        {
+            "node": {
+                "power_management": {
+                    "limit": {"value": 0, "unit": "W"},
+                    "status": "DISABLED",
+                    "threshold": "N/A",
+                },
+                "base_board": {
+                    "temperature": {
+                        "UBB_FPGA": {"value": -1, "unit": "°C"},
+                        "IBC": {"value": -1, "unit": "°C"},
+                    }
+                },
+                "gtt": {"size_gb": 256.000, "size_pages": 65900000},
+            }
+        }
+    ]
+    c = make_node_collector(conn_mock, system_info, monkeypatch, payload)
+
+    node = c.get_node()
+
+    assert len(node) == 1
+    pm = node[0].node.power_management
+    assert pm.limit.value == 0
+    assert pm.limit.unit == "W"
+    assert pm.status == "DISABLED"
+    assert pm.threshold is None
+
+    temps = node[0].node.base_board.temperature
+    assert temps["UBB_FPGA"].value == -1
+    assert temps["UBB_FPGA"].unit == "°C"
+    assert temps["IBC"].value == -1
+
+
+# CPU / CORE METRICS
+
+
+def cpu_metric_json_entry(cpu: int = 0) -> dict[str, Any]:
+    """Build one dummy `amd-smi metric --cpu all --json` entry as emitted by the tool."""
+    return {
+        "cpu": cpu,
+        "power_metrics": {
+            "socket power": "100.000 W",
+            "socket power limit": "200.000 W",
+            "socket max power limit": "200.000 W",
+        },
+        "prochot": {"prochot_status": 0},
+        "freq_metrics": {
+            "fclkmemclk": {"fclk": "1000 MHz", "mclk": "2000 MHz"},
+            "cclkfreqlimit": "2000 MHz",
+            "soc_current_active_freq_limit": {"freq": "2000 MHz", "freq_src": "['Example']"},
+            "soc_freq_range": {"max_socket_freq": "2000 MHz", "min_socket_freq": "500 MHz"},
+        },
+        "c0_residency": {"residency": "1 %"},
+        "svi_telemetry_all_rails": {"power": "1000 mW"},
+        "pwr_eff_mode": {"mode": "0"},
+        "metric_version": {"version": 1},
+        "metrics_table": {"cpu_family": 1, "cpu_model": 1, "response": "N/A"},
+        "socket_energy": {"response": "1000.0 J"},
+        "ddr_bandwidth": {
+            "response": {
+                "ddr_bw_max_bw": "100 Gbps",
+                "ddr_bw_utilized_bw": "0 Gbps",
+                "ddr_bw_utilized_pct": "0 %",
+            }
+        },
+        "cpu_temp": {"response": "N/A"},
+        "xgmi_pstate_range": {"min_pstate": "N/A", "max_pstate": "N/A"},
+        "railisofreq_policy": {"value": 0},
+        "dfcstate_ctrl": {"value": 1},
+        "pc6_enable": {"value": "N/A"},
+        "cc6_enable": {"value": "N/A"},
+        "tdelta": {"value": "N/A"},
+        "enabled_commands": {
+            "READ_ENABLED_COMMANDS_BITMASK0": "N/A",
+            "READ_ENABLED_COMMANDS_BITMASK1": "N/A",
+            "READ_ENABLED_COMMANDS_BITMASK2": "N/A",
+            "WRITE_ENABLED_COMMANDS_BITMASK0": "N/A",
+            "WRITE_ENABLED_COMMANDS_BITMASK1": "N/A",
+            "WRITE_ENABLED_COMMANDS_BITMASK2": "N/A",
+        },
+        "sdps_limit": {"value": "N/A"},
+    }
+
+
+def core_metric_json_entry(core: int = 0) -> dict[str, Any]:
+    """Build a `amd-smi metric --core all --json` entry as emitted by the tool."""
+    return {
+        "core": core,
+        "boost_limit": {"value": 2000},
+        "curr_active_freq_core_limit": {"value": "2000 MHz"},
+        "core_energy": {"value": "N/A"},
+        "ccd_power": {"value": "N/A"},
+        "floor_limit": {"value": "N/A"},
+        "eff_floor_limit": {"value": "N/A"},
+    }
+
+
+def make_cpu_core_collector(
+    conn_mock, system_info, monkeypatch, cpu_payload=None, core_payload=None
+) -> AmdSmiCollector:
+    """Create a collector with metric --cpu/--core all commands."""
+
+    def mock_run_sut_cmd(cmd: str, sudo: bool = False) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "metric --cpu all --json" in cmd:
+            if cpu_payload is None:
+                return make_cmd_result("", "cpu metrics not supported", 1)
+            return make_cmd_result(make_json_response(cpu_payload))
+        if "metric --core all --json" in cmd:
+            if core_payload is None:
+                return make_cmd_result("", "core metrics not supported", 1)
+            return make_cmd_result(make_json_response(core_payload))
+        return make_cmd_result("")
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+    return c
+
+
+def test_get_cpu_metric(conn_mock, system_info, monkeypatch):
+    """Test CPU metric parsing from the amd-smi metric --cpu all --json shape."""
+    payload = {"cpu_data": [cpu_metric_json_entry()]}
+    c = make_cpu_core_collector(conn_mock, system_info, monkeypatch, cpu_payload=payload)
+
+    cpu_metric = c.get_cpu_metric()
+
+    assert len(cpu_metric) == 1
+    entry = cpu_metric[0]
+    assert entry.cpu == 0
+    assert entry.power_metrics.socket_power.value == 100.0
+    assert entry.power_metrics.socket_power_limit.unit == "W"
+    assert entry.prochot.prochot_status == 0
+    assert entry.freq_metrics.fclkmemclk.fclk.value == 1000
+    assert entry.ddr_bandwidth.response.ddr_bw_max_bw.value == 100
+    assert entry.cpu_temp.response is None
+    assert entry.sdps_limit is None
+    assert entry.xgmi_pstate_range.min_pstate is None
+
+
+def test_get_cpu_metric_command_failure(conn_mock, system_info, monkeypatch):
+    """Test get_cpu_metric returns an empty list when the command fails."""
+    c = make_cpu_core_collector(conn_mock, system_info, monkeypatch, cpu_payload=None)
+
+    assert c.get_cpu_metric() == []
+
+
+def test_get_core_metric(conn_mock, system_info, monkeypatch):
+    """Test core metric parsing from the amd-smi metric --core all --json shape."""
+    payload = {"core_data": [core_metric_json_entry(), core_metric_json_entry(core=1)]}
+    c = make_cpu_core_collector(conn_mock, system_info, monkeypatch, core_payload=payload)
+
+    core_metric = c.get_core_metric()
+
+    assert [entry.core for entry in core_metric] == [0, 1]
+    assert core_metric[0].boost_limit.value == 2000
+    assert core_metric[0].curr_active_freq_core_limit.unit == "MHz"
+    assert core_metric[0].core_energy is None
+    assert core_metric[0].ccd_power is None
+    assert core_metric[0].floor_limit is None
+
+
+def test_get_core_metric_command_failure(conn_mock, system_info, monkeypatch):
+    """Test get_core_metric returns an empty list when the command fails."""
+    c = make_cpu_core_collector(conn_mock, system_info, monkeypatch, core_payload=None)
+
+    assert c.get_core_metric() == []
+
+
+# ---------------------------------------------------------------------------
+# CPU metric flags that require an explicit argument (not covered by
+# ``metric --cpu all``).
+# ---------------------------------------------------------------------------
+
+
+def make_cpu_arg_collector(
+    conn_mock, system_info, monkeypatch, responses: dict[str, Any]
+) -> tuple[AmdSmiCollector, list[str]]:
+    """Create a collector driven by an exact command -> JSON-payload map."""
+    calls: list[str] = []
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        assert cmd.startswith("amd-smi ") and cmd.endswith(" --json")
+        key = cmd[len("amd-smi ") : -len(" --json")]
+        calls.append(key)
+        if key not in responses:
+            return make_cmd_result("", "not captured in test", 1)
+        return make_cmd_result(make_json_response(responses[key]))
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+    return c, calls
+
+
+def _dimm_payload(group_key: str, response: Any) -> dict:
+    """Build a ``{"cpu_data": [...]}`` payload for a DIMM-flag response group."""
+    return {"cpu_data": [{"cpu": 0, group_key: {"response": response}}]}
+
+
+def test_get_cpu_dimm_pow_consumption_stops_after_na_grace(conn_mock, system_info, monkeypatch):
+    """DIMM 0-1 populated, 2-3 N/A (real capture shape): collect the 2 real
+    entries and stop after CPU_SEQUENTIAL_NA_GRACE consecutive misses, never
+    probing address 4+."""
+    responses = {
+        "metric --cpu-dimm-pow-consumption 0": _dimm_payload(
+            "dimm_pow_consumption",
+            {
+                "dimm_power_consumed": "3688 mW",
+                "dimm_power_update_rate": "0 ms",
+                "dimm_dimm_addr": 0,
+            },
+        ),
+        "metric --cpu-dimm-pow-consumption 1": _dimm_payload(
+            "dimm_pow_consumption",
+            {
+                "dimm_power_consumed": "3562 mW",
+                "dimm_power_update_rate": "256 ms",
+                "dimm_dimm_addr": 0,
+            },
+        ),
+        "metric --cpu-dimm-pow-consumption 2": _dimm_payload("dimm_pow_consumption", "N/A"),
+        "metric --cpu-dimm-pow-consumption 3": _dimm_payload("dimm_pow_consumption", "N/A"),
+    }
+    c, calls = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_dimm_pow_consumption()
+
+    assert [e.dimm_addr for e in entries] == [0, 1]
+    assert entries[0].dimm_power_consumed.value == 3688
+    assert entries[0].dimm_power_consumed.unit == "mW"
+    assert entries[1].dimm_power_update_rate.value == 256
+    assert calls == [
+        "metric --cpu-dimm-pow-consumption 0",
+        "metric --cpu-dimm-pow-consumption 1",
+        "metric --cpu-dimm-pow-consumption 2",
+        "metric --cpu-dimm-pow-consumption 3",
+    ]
+
+
+def test_get_cpu_dimm_pow_consumption_command_failure_stops_immediately(
+    conn_mock, system_info, monkeypatch
+):
+    """A hard command failure at address 0 stops enumeration immediately."""
+    c, calls = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses={})
+
+    assert c.get_cpu_dimm_pow_consumption() == []
+    assert calls == ["metric --cpu-dimm-pow-consumption 0"]
+
+
+def test_get_cpu_dimm_thermal_sensor_parses_spaced_unit_temperature(
+    conn_mock, system_info, monkeypatch
+):
+    """``"0.0 Degrees C"`` must parse into value=0.0/unit="Degrees C" (the
+    shared ValueUnit regex doesn't allow a space inside the unit, so this
+    field needs ``coerce_spaced_unit_value_unit_input``)."""
+    responses = {
+        "metric --cpu-dimm-thermal-sensor 0": _dimm_payload(
+            "dimm_thermal_sensor",
+            {
+                "dimm_thermal_sensor_value": 0,
+                "dimm_thermal_update_rate": "0 ms",
+                "dimm_thermal_dimm_addr": 0,
+                "dimm_thermal_temperature": "0.0 Degrees C",
+            },
+        ),
+        "metric --cpu-dimm-thermal-sensor 1": _dimm_payload("dimm_thermal_sensor", "N/A"),
+        "metric --cpu-dimm-thermal-sensor 2": _dimm_payload("dimm_thermal_sensor", "N/A"),
+    }
+    c, _ = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_dimm_thermal_sensor()
+
+    assert len(entries) == 1
+    assert entries[0].dimm_thermal_temperature.value == 0.0
+    assert entries[0].dimm_thermal_temperature.unit == "Degrees C"
+    assert entries[0].dimm_thermal_sensor_value == 0
+
+
+def test_get_cpu_dimm_temp_range_rate(conn_mock, system_info, monkeypatch):
+    """Plain-int fields (no units) parse directly; N/A collapses the group."""
+    responses = {
+        "metric --cpu-dimm-temp-range-rate 0": _dimm_payload(
+            "dimm_temp_range_rate", {"dimm_temperature_range": 0, "dimm_refresh_rate": 0}
+        ),
+        "metric --cpu-dimm-temp-range-rate 1": _dimm_payload("dimm_temp_range_rate", "N/A"),
+        "metric --cpu-dimm-temp-range-rate 2": _dimm_payload("dimm_temp_range_rate", "N/A"),
+    }
+    c, _ = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_dimm_temp_range_rate()
+
+    assert [e.dimm_addr for e in entries] == [0]
+    assert entries[0].dimm_temperature_range == 0
+    assert entries[0].dimm_refresh_rate == 0
+
+
+def test_get_cpu_lclk_dpm_level_stops_after_na_grace(conn_mock, system_info, monkeypatch):
+    """NBIO 0-3 populated, stop after 2 consecutive N/A."""
+    dpm_range = {"nbio_max_dpm_level": 1, "nbio_min_dpm_level": 0}
+    responses = {
+        f"metric --cpu-lclk-dpm-level {i}": {
+            "cpu_data": [{"cpu": 0, "socket_dpm": {"dpml_level_range": dpm_range}}]
+        }
+        for i in range(4)
+    }
+    responses["metric --cpu-lclk-dpm-level 4"] = {
+        "cpu_data": [{"cpu": 0, "socket_dpm": {"dpml_level_range": "N/A"}}]
+    }
+    responses["metric --cpu-lclk-dpm-level 5"] = {
+        "cpu_data": [{"cpu": 0, "socket_dpm": {"dpml_level_range": "N/A"}}]
+    }
+    c, calls = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_lclk_dpm_level()
+
+    assert [e.nbio_id for e in entries] == [0, 1, 2, 3]
+    assert entries[0].nbio_max_dpm_level == 1
+    assert entries[0].nbio_min_dpm_level == 0
+    assert calls == [f"metric --cpu-lclk-dpm-level {i}" for i in range(6)]
+
+
+def test_get_cpu_svi3_vr_controller_temp_probes_full_fixed_candidate_set(
+    conn_mock, system_info, monkeypatch
+):
+    """SVI3's candidate set (TYPE 0, TYPE 1 x rail 0-4) is small and fully
+    documented by amd-smi --help, so every combination is always probed and
+    kept, including all-N/A."""
+    na_group = {"RAIL_SELECTION": "N/A", "RAIL_INDEX": "N/A", "TEMPERATURE": "N/A"}
+    responses = {
+        "metric --cpu-svi3-vr-controller-temp 0": {
+            "cpu_data": [{"cpu": 0, "svi3_vr_controller_temp": na_group}]
+        },
+        **{
+            f"metric --cpu-svi3-vr-controller-temp 1 {rail}": {
+                "cpu_data": [{"cpu": 0, "svi3_vr_controller_temp": na_group}]
+            }
+            for rail in range(5)
+        },
+    }
+    c, calls = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_svi3_vr_controller_temp()
+
+    assert [(e.rail_type, e.rail_index) for e in entries] == [
+        (0, None),
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+    ]
+    assert all(e.temperature is None for e in entries)
+    assert calls == [
+        "metric --cpu-svi3-vr-controller-temp 0",
+        "metric --cpu-svi3-vr-controller-temp 1 0",
+        "metric --cpu-svi3-vr-controller-temp 1 1",
+        "metric --cpu-svi3-vr-controller-temp 1 2",
+        "metric --cpu-svi3-vr-controller-temp 1 3",
+        "metric --cpu-svi3-vr-controller-temp 1 4",
+    ]
+
+
+def test_get_cpu_xgmi_bandwidth_keeps_na_links_and_probes_every_bw(
+    conn_mock, system_info, monkeypatch
+):
+    """Every candidate link is kept (N/A included, no filtering) and
+    every XGMI_BW value is probed for every link (no shared-link-id
+    optimization across BW values)."""
+
+    def payload(band_width):
+        return {"cpu_data": [{"cpu": 0, "xgmi_bandwidth": {"band_width": band_width}}]}
+
+    real_links = {"G0": "37 Mbps", "G1": "37 Mbps", "G2": "92444 Mbps"}
+    responses = {}
+    for bw in (1, 2, 4):
+        for link_id in AmdSmiCollector.CPU_LINK_ID_CANDIDATES:
+            responses[f"metric --cpu-xgmi-bandwidth {bw} {link_id}"] = payload(
+                real_links.get(link_id, "N/A")
+            )
+    c, calls = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_xgmi_bandwidth()
+
+    assert len(entries) == 3 * len(AmdSmiCollector.CPU_LINK_ID_CANDIDATES)
+    assert len(calls) == len(entries)
+    by_bw_link = {(e.xgmi_bw, e.link_id): e.band_width for e in entries}
+    assert by_bw_link[(1, "G2")].value == 92444
+    assert by_bw_link[(1, "G2")].unit == "Mbps"
+    assert by_bw_link[(1, "P2")] is None
+    assert by_bw_link[(4, "G7")] is None
+
+
+def test_get_cpu_io_bandwidth_independent_from_xgmi_validity(conn_mock, system_info, monkeypatch):
+    """IO bandwidth's valid-link subset does not have to match xgmi-bandwidth's,
+    it must be probed and kept independently."""
+
+    def payload(band_width):
+        return {"cpu_data": [{"cpu": 0, "io_bandwidth": {"band_width": band_width}}]}
+
+    real_links = {"P2": "0 Mbps", "G0": "0 Mbps", "G1": "1 Mbps", "G2": "0 Mbps"}
+    responses = {
+        f"metric --cpu-io-bandwidth 1 {link_id}": payload(real_links.get(link_id, "N/A"))
+        for link_id in AmdSmiCollector.CPU_LINK_ID_CANDIDATES
+    }
+    c, calls = make_cpu_arg_collector(conn_mock, system_info, monkeypatch, responses)
+
+    entries = c.get_cpu_io_bandwidth()
+
+    assert len(entries) == len(AmdSmiCollector.CPU_LINK_ID_CANDIDATES)
+    assert len(calls) == len(entries)
+    by_link = {e.link_id: e.band_width for e in entries}
+    assert by_link["P2"].value == 0
+    assert by_link["G1"].value == 1
+    assert by_link["G3"] is None

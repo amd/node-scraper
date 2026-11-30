@@ -30,12 +30,16 @@ from nodescraper.connection.inband.inband import CommandArtifact, TextFileArtifa
 from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus, OSFamily
 from nodescraper.models import TaskResult
 
+from .collector_args import DeviceEnumerationCollectorArgs
 from .deviceenumdata import DeviceEnumerationDataModel
 
 
-class DeviceEnumerationCollector(InBandDataCollector[DeviceEnumerationDataModel, None]):
+class DeviceEnumerationCollector(
+    InBandDataCollector[DeviceEnumerationDataModel, DeviceEnumerationCollectorArgs]
+):
     """Collect CPU and GPU count"""
 
+    SUPPORTED_OS_FAMILY: set[OSFamily] = {OSFamily.WINDOWS, OSFamily.LINUX, OSFamily.ESXI}
     DATA_MODEL = DeviceEnumerationDataModel
 
     CMD_GPU_COUNT_LINUX = (
@@ -50,9 +54,31 @@ class DeviceEnumerationCollector(InBandDataCollector[DeviceEnumerationDataModel,
     CMD_CPU_COUNT_WINDOWS = (
         'powershell -Command "(Get-WmiObject -Class Win32_Processor | Measure-Object).Count"'
     )
+    # Architecture codes are Win32_Processor.Architecture. Names match lscpu
+    # (9 -> x86_64) so the same analyzer value works on Linux and Windows.
+    CMD_CPU_INFO_WINDOWS = (
+        'powershell -NoProfile -Command "'
+        "`$p = @(Get-CimInstance -ClassName Win32_Processor); "
+        "`$cores = (`$p | Measure-Object -Property NumberOfCores -Sum).Sum; "
+        "`$map = @{0='i686'; 5='arm'; 6='ia64'; 9='x86_64'; 12='aarch64'}; "
+        "`$arch = `$map[[int]`$p[0].Architecture]; "
+        "Write-Output ('Architecture=' + `$arch); "
+        "Write-Output ('Cores=' + `$cores)\""
+    )
     CMD_GPU_COUNT_WINDOWS = 'powershell -Command "(wmic path win32_VideoController get name | findstr AMD | Measure-Object).Count"'
     CMD_VF_COUNT_WINDOWS = (
         'powershell -Command "(Get-VMHostPartitionableGpu | Measure-Object).Count"'
+    )
+
+    # ESXi busybox `lspci -d` dumps hex instead of filtering, so use esxcli. GPUs are
+    # counted by device ID (PF vs VF), anchored on "Device ID:" to avoid also matching
+    # "SubDevice ID:". The match is case-insensitive and tolerates zero-padding
+    # ("0x744C" / "0x0000744c"); the trailing [^0-9a-f]/$ guard stops a shorter ID from
+    # matching a longer one (e.g. 744c vs 744cd).
+    CMD_CPU_COUNT_ESXI = "esxcli hardware cpu global get | awk '/CPU Packages:/ {print $NF}'"
+    CMD_PCI_COUNT_ESXI = (
+        "esxcli hardware pci list | "
+        "grep -iE '^ *Device ID: 0x0*{device_id}([^0-9a-f]|$)' | wc -l"
     )
 
     def _warning(
@@ -72,12 +98,120 @@ class DeviceEnumerationCollector(InBandDataCollector[DeviceEnumerationDataModel,
             priority=EventPriority.WARNING,
         )
 
-    def collect_data(self, args=None) -> tuple[TaskResult, Optional[DeviceEnumerationDataModel]]:
+    def _parse_count(
+        self,
+        res: CommandArtifact,
+        description: str,
+        category: EventCategory = EventCategory.PLATFORM,
+    ) -> Optional[int]:
+        """Parse a numeric count from command stdout, warning (not raising) on a
+        non-zero exit or non-numeric output (e.g. an unexpected esxcli/awk result)."""
+        if res.exit_code != 0:
+            self._warning(description=description, command=res, category=category)
+            return None
+        text = (res.stdout or "").strip()
+        if not text.isdigit():
+            self._warning(
+                description=f"{description} (non-numeric output: {text!r})",
+                command=res,
+                category=category,
+            )
+            return None
+        return int(text)
+
+    def _apply_lscpu(self, device_enum: DeviceEnumerationDataModel, lscpu_res: CommandArtifact):
+        """Fill socket count, architecture, and physical cores from lscpu.
+
+        Physical cores are Core(s) per socket times Socket(s). nproc's logical
+        CPU count is not used for the core gate.
+        """
+        fields: dict[str, str] = {}
+        for line in lscpu_res.stdout.splitlines():
+            if ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            fields[key.strip().lower()] = value.strip()
+
+        socket_text = fields.get("socket(s)")
+        if socket_text:
+            try:
+                device_enum.cpu_count = int(socket_text)
+            except ValueError:
+                self._warning(
+                    description="Cannot parse CPU count from lscpu output",
+                    command=lscpu_res,
+                )
+
+        architecture = fields.get("architecture")
+        if architecture:
+            device_enum.cpu_architecture = architecture
+
+        cores_text = fields.get("core(s) per socket")
+        if cores_text and device_enum.cpu_count:
+            try:
+                device_enum.cpu_cores = int(cores_text) * device_enum.cpu_count
+            except ValueError:
+                self._warning(
+                    description="Cannot parse physical CPU cores from lscpu output",
+                    command=lscpu_res,
+                )
+
+    def _apply_windows_cpu_info(
+        self, device_enum: DeviceEnumerationDataModel, cpu_info_res: CommandArtifact
+    ):
+        """Fill architecture and total physical cores from Win32_Processor."""
+        if cpu_info_res.exit_code != 0 or not cpu_info_res.stdout:
+            self._warning(
+                description="Cannot collect Windows CPU architecture and cores",
+                command=cpu_info_res,
+            )
+            return
+        fields: dict[str, str] = {}
+        for line in cpu_info_res.stdout.splitlines():
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            fields[key.strip().lower()] = value.strip()
+
+        architecture = fields.get("architecture")
+        if architecture:
+            device_enum.cpu_architecture = architecture
+        else:
+            self._warning(
+                description="Cannot parse CPU architecture from Windows processor info",
+                command=cpu_info_res,
+            )
+
+        cores_text = fields.get("cores")
+        if cores_text and cores_text.isdigit():
+            device_enum.cpu_cores = int(cores_text)
+        else:
+            self._warning(
+                description="Cannot parse physical CPU cores from Windows processor info",
+                command=cpu_info_res,
+            )
+
+    def _esxi_device_count(self, device_id: Optional[int]) -> CommandArtifact:
+        """Count PCI devices on ESXi whose Device ID matches ``device_id`` (as hex).
+
+        A None id produces an unmatched pattern (count 0) so the caller still gets a
+        valid CommandArtifact to parse.
+        """
+        hex_id = format(device_id, "x") if device_id is not None else "__unset__"
+        return self._run_sut_cmd(self.CMD_PCI_COUNT_ESXI.format(device_id=hex_id))
+
+    def collect_data(
+        self, args: Optional[DeviceEnumerationCollectorArgs] = None
+    ) -> tuple[TaskResult, Optional[DeviceEnumerationDataModel]]:
         """
         Read CPU and GPU count
         On Linux, use lscpu and lspci
+        On ESXi, use esxcli (GPU/VF counts need args.devid_ep / devid_ep_vf)
         On Windows, use WMI and hyper-v cmdlets
         """
+        if args is None:
+            args = DeviceEnumerationCollectorArgs()
+        cpu_info_res = None
         if self.system_info.os_family == OSFamily.LINUX:
             lscpu_res = self._run_sut_cmd(self.CMD_LSCPU_LINUX, log_artifact=False)
 
@@ -92,26 +226,28 @@ class DeviceEnumerationCollector(InBandDataCollector[DeviceEnumerationDataModel,
 
             # Collect lshw output
             lshw_res = self._run_sut_cmd(self.CMD_LSHW_LINUX, sudo=True, log_artifact=False)
+        elif self.system_info.os_family == OSFamily.ESXI:
+            cpu_count_res = self._run_sut_cmd(self.CMD_CPU_COUNT_ESXI)
+            if args.devid_ep is None:
+                self._log_event(
+                    category=EventCategory.PLATFORM,
+                    description="devid_ep not set; cannot count GPUs/VFs on ESXi by device ID",
+                    priority=EventPriority.WARNING,
+                )
+            # PFs and (SR-IOV) VFs are distinguished by device ID on ESXi.
+            gpu_count_res = self._esxi_device_count(args.devid_ep)
+            vf_count_res = self._esxi_device_count(args.devid_ep_vf)
         else:
             cpu_count_res = self._run_sut_cmd(self.CMD_CPU_COUNT_WINDOWS)
             gpu_count_res = self._run_sut_cmd(self.CMD_GPU_COUNT_WINDOWS)
             vf_count_res = self._run_sut_cmd(self.CMD_VF_COUNT_WINDOWS)
+            cpu_info_res = self._run_sut_cmd(self.CMD_CPU_INFO_WINDOWS)
 
         device_enum = DeviceEnumerationDataModel()
 
         if self.system_info.os_family == OSFamily.LINUX:
             if lscpu_res.exit_code == 0 and lscpu_res.stdout:
-                # Extract socket count from lscpu output
-                for line in lscpu_res.stdout.splitlines():
-                    if line.startswith("Socket(s):"):
-                        try:
-                            device_enum.cpu_count = int(line.split(":")[1].strip())
-                            break
-                        except (ValueError, IndexError):
-                            self._warning(
-                                description="Cannot parse CPU count from lscpu output",
-                                command=lscpu_res,
-                            )
+                self._apply_lscpu(device_enum, lscpu_res)
                 device_enum.lscpu_output = lscpu_res.stdout
                 self._log_event(
                     category=EventCategory.PLATFORM,
@@ -121,24 +257,21 @@ class DeviceEnumerationCollector(InBandDataCollector[DeviceEnumerationDataModel,
             else:
                 self._warning(description="Cannot collect lscpu output", command=lscpu_res)
         else:
-            if cpu_count_res.exit_code == 0:
-                device_enum.cpu_count = int(cpu_count_res.stdout)
-            else:
-                self._warning(description="Cannot determine CPU count", command=cpu_count_res)
+            cpu_count = self._parse_count(cpu_count_res, "Cannot determine CPU count")
+            if cpu_count is not None:
+                device_enum.cpu_count = cpu_count
+            if cpu_info_res is not None:
+                self._apply_windows_cpu_info(device_enum, cpu_info_res)
 
-        if gpu_count_res.exit_code == 0:
-            device_enum.gpu_count = int(gpu_count_res.stdout)
-        else:
-            self._warning(description="Cannot determine GPU count", command=gpu_count_res)
+        gpu_count = self._parse_count(gpu_count_res, "Cannot determine GPU count")
+        if gpu_count is not None:
+            device_enum.gpu_count = gpu_count
 
-        if vf_count_res.exit_code == 0:
-            device_enum.vf_count = int(vf_count_res.stdout)
-        else:
-            self._warning(
-                description="Cannot determine VF count",
-                command=vf_count_res,
-                category=EventCategory.SW_DRIVER,
-            )
+        vf_count = self._parse_count(
+            vf_count_res, "Cannot determine VF count", category=EventCategory.SW_DRIVER
+        )
+        if vf_count is not None:
+            device_enum.vf_count = vf_count
 
         # Collect lshw output on Linux
         if self.system_info.os_family == OSFamily.LINUX:

@@ -1,35 +1,52 @@
 # Node Scraper
-Node Scraper is a tool which performs automated data collection and analysis for the purposes of
-system debug. For details on what data is collected and analyzed, see the [plugin reference table](docs/PLUGIN_DOC.md).
 
 ## Table of Contents
-- [Installation](#installation)
-  - [Install from PyPI](#install-from-pypi)
-  - [Install from Source](#install-from-source)
-- [CLI Usage](#cli-usage)
-  - [Execution Methods](#execution-methods)
-    - [Example: Remote Execution](#example-remote-execution)
-    - [Example: connection_config.json](#example-connection_configjson)
-  - [Subcommands](#subcommands)
-    - ['describe' subcommand](#describe-subcommand)
-    - ['run-plugins' sub command](#run-plugins-sub-command)
-    - ['gen-plugin-config' sub command](#gen-plugin-config-sub-command)
-    - ['compare-runs' subcommand](#compare-runs-subcommand)
-    - ['summary' sub command](#summary-sub-command)
-- [Configs](#configs)
-  - [Global args](#global-args)
-  - [Plugin config: `--plugin-configs` command](#plugin-config---plugin-configs-command)
-  - [Reference config: `gen-reference-config` command](#reference-config-gen-reference-config-command)
-- **Extending Node Scraper (integration & external plugins)** → See [EXTENDING.md](EXTENDING.md)
-- **Full view of the plugins with the associated collectors & analyzers as well as the commands
-invoked by collectors** -> See [docs/PLUGIN_DOC.md](docs/PLUGIN_DOC.md)
+- [Node Scraper](#node-scraper)
+  - [Table of Contents](#table-of-contents)
+  - [Installation](#installation)
+    - [Install from PyPI](#install-from-pypi)
+    - [Install from Source](#install-from-source)
+    - [1. Install uv](#1-install-uv)
+    - [2. Virtual Environment (Optional)](#2-virtual-environment-optional)
+    - [3. Install from Source (Required)](#3-install-from-source-required)
+    - [4. Git Hooks (Optional)](#4-git-hooks-optional)
+  - [CLI Usage](#cli-usage)
+    - [Lazy plugin loading](#lazy-plugin-loading)
+    - [Execution Methods](#execution-methods)
+      - [Example: Remote Execution](#example-remote-execution)
+        - [Example: connection\_config.json](#example-connection_configjson)
+    - [Subcommands](#subcommands)
+      - [**'describe' subcommand**](#describe-subcommand)
+      - [**'run-plugins' sub command**](#run-plugins-sub-command)
+      - [**'gen-plugin-config' sub command**](#gen-plugin-config-sub-command)
+      - [**'compare-runs' subcommand**](#compare-runs-subcommand)
+      - [**'show-redfish-oem-allowable' subcommand**](#show-redfish-oem-allowable-subcommand)
+      - [**RedfishEndpointPlugin**](#redfishendpointplugin)
+      - [**BmcFruPlugin**](#bmcfruplugin)
+      - [**'summary' sub command**](#summary-sub-command)
+    - [Configs](#configs)
+      - [Global args](#global-args)
+      - [Plugin config: **'--plugin-configs' command**](#plugin-config---plugin-configs-command)
+      - [Post-action plugins](#post-action-plugins)
+        - [Config structure](#config-structure)
+        - [Condition fields](#condition-fields)
+        - [Example: run OsPlugin if DmesgPlugin finds error-level events](#example-run-osplugin-if-dmesgplugin-finds-error-level-events)
+      - [Reference config: **'gen-reference-config' command**](#reference-config-gen-reference-config-command)
 
 ## Installation
+
 ### Install from PyPI
-Node Scraper is published on [PyPI](https://pypi.org/project/amd-node-scraper/) as **amd-node-scraper**. Install it with Python 3.9 or newer:
+
+Node Scraper is published on [PyPI](https://pypi.org/project/amd-node-scraper/) as **amd-node-scraper**. Install it with Python 3.10 or newer:
 
 ```sh
 pip install amd-node-scraper
+```
+
+With [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv pip install amd-node-scraper
 ```
 
 Use a virtual environment if you prefer. After installation, confirm the CLI is available:
@@ -39,9 +56,10 @@ node-scraper --help
 ```
 
 ### Install from Source
-Node Scraper requires Python 3.9+ for installation. After cloning this repository,
-call dev-setup.sh script with 'source'. This script creates an editable install of Node Scraper in
-a python virtual environment and also configures the pre-commit hooks for the project.
+
+Node Scraper requires Python 3.10+ for installation. After cloning this repository,
+run `dev-setup.sh` with `source`. This script uses [uv](https://docs.astral.sh/uv/) to create a
+Python 3.10+ virtual environment, perform an editable install, and configure pre-commit hooks.
 
 ```sh
 source dev-setup.sh
@@ -49,20 +67,36 @@ source dev-setup.sh
 
 Alternatively, follow these manual steps:
 
-### 1. Virtual Environment (Optional)
+### 1. Install uv
+
 ```sh
-python3 -m venv venv
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### 2. Virtual Environment (Optional)
+
+```sh
+uv venv venv --python 3.10
 source venv/bin/activate
 ```
-On Debian/Ubuntu, you may need: `sudo apt install python3-venv`
 
-### 2. Install from Source (Required)
+On Debian/Ubuntu without uv, you can use `python3.10 -m venv venv` instead.
+
+### 3. Install from Source (Required)
+
+```sh
+uv pip install -e ".[dev]"
+```
+
+This installs Node Scraper in editable mode with development dependencies. To verify: `node-scraper --help`
+
+Equivalent using pip:
+
 ```sh
 python3 -m pip install --editable .[dev] --upgrade
 ```
-This installs Node Scraper in editable mode with development dependencies. To verify: `node-scraper --help`
 
-### 3. Git Hooks (Optional)
+### 4. Git Hooks (Optional)
 ```sh
 pre-commit install
 ```
@@ -82,6 +116,7 @@ usage: cli.py [-h] [--version] [--sys-name STRING]
               [--connection-config STRING] [--log-path STRING]
               [--log-level {CRITICAL,FATAL,ERROR,WARN,WARNING,INFO,DEBUG,NOTSET}]
               [--no-console-log] [--gen-reference-config] [--skip-sudo]
+              [--lazy-load]
               {summary,run-plugins,describe,gen-plugin-config,compare-runs,show-redfish-oem-allowable}
               ...
 
@@ -116,7 +151,7 @@ options:
                         Comma-separated built-in names and/or plugin config
                         JSON paths (e.g. --plugin-
                         configs=NodeStatus,/path/c.json). Built-ins:
-                        AllPlugins, NodeStatus (default: None)
+                        AllIbPlugins, NodeStatus (default: None)
   --system-config STRING
                         Path to system config json (default: None)
   --connection-config STRING
@@ -135,8 +170,26 @@ options:
                         ./reference_config.json. (default: False)
   --skip-sudo           Skip plugins that require sudo permissions (default:
                         False)
+  --lazy-load           Import plugin modules only when they are needed
+                        instead of at startup (default: False)
 ```
 <!-- node-scraper -h end -->
+
+### Lazy plugin loading
+
+By default node-scraper imports every plugin at startup this can be inefficient to run a single plugin run.
+Lazy loading imports a plugin only when it is first needed, so runs that use a few plugins start faster and use less memory.
+
+```sh
+node-scraper --lazy-load run-plugins OsPlugin
+```
+
+What to expect in lazy mode:
+- Plugin names are read from the `nodescraper.plugins` entry points in `pyproject.toml` without importing them. Built-in plugins are listed there, and a plugin must be registered there to be available in lazy mode (see [external plugins](docs/node-scraper-external/README.md) for the format). After adding or renaming a plugin, reinstall the package (`pip install -e .`) to refresh the entry-point metadata.
+- Only the plugins you name on the command line (or in a config) are imported.
+- `describe plugin` lists every plugin from the entry points without importing any; `describe plugin <name>` imports just that plugin to show its description. `--help` still imports every plugin because it documents each one's arguments.
+- A plugin that fails to import is logged and skipped instead of stopping node-scraper.
+- Named configs from `--plugin-configs` are evaluated only when you select them, so recipes such as `AllIbPlugins` (which inspects every plugin) do not import everything at startup.
 
 ### Execution Methods
 
@@ -169,6 +222,8 @@ In-band (SSH) connection:
 }
 ```
 
+A sample is in `config/connection-config_inband.example.json`. Use `password` or `key_filename`.
+
 Redfish (BMC) connection for Redfish-only plugins:
 
 ```json
@@ -186,6 +241,55 @@ Redfish (BMC) connection for Redfish-only plugins:
 ```
 
 - `api_root` (optional): Redfish API path (e.g. `redfish/v1`). If omitted, the default `redfish/v1` is used. Override this when your BMC uses a different API version path.
+
+OOB SSH plugins use this same single-host `RedfishConnectionManager` block and open SSH to that BMC. A sample is in `config/connection-config_oob.example.json`.
+
+#### Redfish multi-target
+
+Redfish plugins can collect from multiple BMCs concurrently. In-band plugins and OOB SSH plugins stay single-host. If this config has no top-level `host`, OOB SSH plugins are skipped. Add a top-level `host` when those plugins should still run against one BMC.
+
+```json
+{
+    "RedfishConnectionManager": {
+        "targets": [
+            {
+                "target_key": "node-a",
+                "host": "bmc-node-a.example.com",
+                "username": "admin",
+                "password": "secret",
+                "use_https": true,
+                "verify_ssl": false,
+                "timeout_seconds": 30
+            },
+            {
+                "target_key": "node-b",
+                "host": "bmc-node-b.example.com",
+                "username": "admin",
+                "password": "secret",
+                "use_https": true,
+                "verify_ssl": false,
+                "timeout_seconds": 30
+            }
+        ],
+        "max_workers": 32
+    }
+}
+```
+
+List each Redfish plugin once. Put the hosts on that plugin's connection manager `targets` list. `RedfishConnectionManager` is the direct BMC session used by `RedfishEndpointPlugin`, `RedfishInventoryPlugin`, and `RedfishOemDiagPlugin`. `RedfishSshProxyConnectionManager` is the SSH proxy used by `AmcRedfishInventoryPlugin`, `AmcRedfishEndpointPlugin`, and `AmcRedfishDiagPlugin`. Those two managers are separate lists, so a plugin compares and collects only the targets it connected.
+
+Targets are collected concurrently. Connect failures stay on the connection result. The plugin result shows collection and analysis for the targets that connected, and the run fails when every target fails to connect or analysis reports an error.
+
+- `targets`: list of per-target connection parameters. Each entry accepts the same fields as the single-target config plus an optional `target_key` (used as the result key; defaults to the host string).
+- `max_workers` (optional): maximum concurrent collection threads. Defaults to `min(len(targets), 32)` and is capped at 32.
+
+Per-target results are written to `<plugin>/<collector>/<target_key>/`. Single-target results stay in `<plugin>/<collector>/`. The same layout is used for the analyzer directory and for the AMC SSH-proxy plugin. Inventory collection writes `redfishinventorydatamodel.json` in the collector directory.
+
+A ready-to-edit sample is in `config/connection-config_redfish_multi_target.example.json`. Replace the example hosts and password, then pass it with `--connection-config`.
+
+**Firmware comparison:** `RedfishInventoryPlugin` and `AmcRedfishInventoryPlugin` compare `FirmwareInventory` across the targets that plugin connected. `analysis_args.compare_firmware` defaults to `true`. Each member is compared by its published `Id`. A missing or empty `Version` is recorded as `N/A`. The warning also records `Status.Health`, `Status.State`, `SoftwareId`, `Updateable`, and `Oem.SVN`. A different version, or a member present on one connected target and absent on another, logs one `FW` warning per component. BMC firmware is not compared with AMC firmware. A target that failed to connect is excluded. One connected target does not warn. Set `compare_firmware` to `false` to skip the check.
+
+The console summary reports the warning count. Each component is in the analyzer `events.json`, and `result.json` has the summary. Collection profiles and the other inventory switches are in the [plugin reference](docs/PLUGIN_DOC.md).
 
 **Notes:**
 - If using SSH keys, specify `key_filename` instead of `password`.
@@ -449,9 +553,11 @@ Use a plugin config that points at your LogService and lists the types to collec
 
 The RedfishEndpointPlugin collects Redfish URIs (GET responses) and optionally runs checks on the returned JSON. It requires a Redfish connection config (same as RedfishOemDiagPlugin).
 
+**Multi-target support:** `RedfishEndpointPlugin` collects from each BMC in the `targets` list at the same time. Use the [Redfish multi-target](#redfish-multi-target) connection config. The same `uris` and `checks` apply to every target. Per-target results are written to `redfish_endpoint_plugin/redfish_endpoint_collector/<target_key>/` under the run log directory. A BMC that cannot be reached is reported as a warning when another target succeeds.
+
 **How to run**
 
-1. Create a connection config (e.g. `connection-config.json`) with `RedfishConnectionManager` and your BMC host, credentials, and API root.
+1. Create a connection config (e.g. `connection-config.json`) with `RedfishConnectionManager` and your BMC host (single target) or `targets` list (multi-target).
 2. Create a plugin config with `uris` to collect and optional `checks` for analysis (see example below). For example save as `plugin_config_redfish_endpoint.json`.
 3. Run:
    ```sh
@@ -498,180 +604,102 @@ The RedfishEndpointPlugin collects Redfish URIs (GET responses) and optionally r
 
 **`analysis_args`**
 - **`checks`**: Optional. Map of URI to expected values or constraints for analysis. Supports exact match (e.g. `"PowerState": "On"`), `anyOf`, `min`/`max`, etc.
+#### **RedfishEventLogPlugin**
 
-#### **'summary' sub command**
-The 'summary' subcommand can be used to combine results from multiple runs of node-scraper to a
-single summary.csv file. Sample run:
+The RedfishEventLogPlugin reads every entry from a Redfish LogService (for example an EventLog) and reports Critical and Warning entries. It requires a Redfish connection config and supports [Redfish multi-target](#redfish-multi-target). Use `AmcRedfishEventLogPlugin` for the AMC EventLog via the SSH proxy.
+
+The collector reads `<log_service_path>/Entries` and pages with `$skip` until `Members@odata.count` is reached. Each page is saved as an artifact, and entries are stored newest first by `Created`. It uses `$skip` instead of `Members@odata.nextLink` because some services return the same `nextLink` on every page.
+
+The analyzer reports Critical entries as errors and Warning entries as warnings. Entries with the same `Severity` and `MessageId` are reported once, with a count and the newest message.
+
+**`collection_args`**
+- **`log_service_path`**: Redfish path to the LogService. Entries are read from `<log_service_path>/Entries`.
+- **`max_entries`**: Optional. Keep only the newest N entries. All pages are still read.
+- **`max_pages`**: Optional (default `100`). Safety cap on the number of `$skip` pages requested.
+- **`clear_logs_after_collection`**: Optional (default `false`). POST `LogService.ClearLog` after a successful collection.
+
+**`analysis_args`**
+- **`since`**: Optional ISO 8601 time. Only entries created at or after it are analyzed.
+- **`message_id_include`**: Optional list of regexes. Only entries whose `MessageId` matches one are analyzed.
+- **`message_id_exclude`**: Optional list of regexes. Entries whose `MessageId` matches any are skipped.
+
+#### **BmcFruPlugin**
+
+The BmcFruPlugin collects FRU / assembly data from Redfish and reports blank, incomplete, misaligned, corrupted and duplicated FRUs. It is read-only (GET only). No part numbers, vendors, serial formats or AFIDs are built in; every expectation comes from the plugin config. It uses the same Redfish connection config as `RedfishEndpointPlugin`. FRU data can come from two sources, which can be combined:
+
+- **`uris`** — explicit Redfish paths you list yourself (an `Assembly` resource, a FRU device collection, etc).
+- **`auto_discover`** — walks the fixed, standard DMTF Redfish schema paths in `fru_templates.ASSEMBLY_TEMPLATES` (for example `Systems/{id}/Processors/{id}/Assembly`, `Chassis/{id}/PowerSubsystem/PowerSupplies/{id}/Assembly`, `ThermalEquipment/CDUs/{id}/Pumps/{id}/Assembly`) starting at the real Redfish service root (`/redfish/v1/`), enumerating each collection along the way to find real instance IDs, so you do not have to enumerate every leaf URI by hand. Only a discovered "replaceable" resource's own body (it may carry `PartNumber` / `SerialNumber` / ... directly) and its `Assembly` sub-resource (when present) are collected; collection bodies used only to enumerate instance IDs are not. No vendor- or customer-specific endpoints are built in.
+
 ```sh
-node-scraper summary --search-path /<path_to_node-scraper_logs>
+node-scraper --connection-config connection-config.json --plugin-config plugin_config_redfish_fru.json run-plugins BmcFruPlugin
 ```
-This will generate a new file '/<path_to_node-scraper_logs>/summary.csv' file. This file will
-contain the results from all 'nodescraper.csv' files from '/<path_to_node-scarper_logs>'.
 
-### Configs
-A plugin JSON config should follow the structure of the plugin config model defined here.
-The globals field is a dictionary of global key-value pairs; values in globals will be passed to
-any plugin that supports the corresponding key. The plugins field should be a dictionary mapping
-plugin names to sub-dictionaries of plugin arguments. Lastly, the result_collators attribute is
-used to define result collator classes that will be run on the plugin results. By default, the CLI
-adds the TableSummary result collator, which prints a summary of each plugin’s results in a
-tabular format to the console.
+**Sample plugin config: explicit URIs** (placeholder values; replace with your own):
 
 ```json
 {
-    "globals_args": {},
-    "plugins": {
-        "BiosPlugin": {
-            "analysis_args": {
-                "exp_bios_version": "TestBios123"
-            }
-        },
-        "RocmPlugin": {
-            "analysis_args": {
-                "exp_rocm_version": "TestRocm123"
-            }
-        }
-    }
-}
-```
-
-#### Global args
-Global args can be used to skip sudo plugins or enable/disble either collection or analysis.
-Below is an example that skips sudo requiring plugins and disables analysis.
-
-```json
-  "global_args": {
+  "name": "BmcFruPlugin",
+  "desc": "FRU checks on user-defined Redfish endpoints",
+  "global_args": {},
+  "plugins": {
+    "BmcFruPlugin": {
       "collection_args": {
-        "skip_sudo" : 1
+        "uris": ["<assembly-or-fru-collection-uri>"]
       },
-      "collection" : 1,
-      "analysis" : 0
-  },
-```
-
-#### Plugin config: **'--plugin-configs' command**
-A plugin config can be used to compare the system data against the config specifications.
-Built-in configs include **NodeStatus** (a subset of plugins) and **AllPlugins** (runs every
-registered plugin with default arguments—useful for generating a reference config from the full system).
-
-**NodeStatus plus additional plugins** — built-in configs merge with plugins named after `run-plugins`.
-Values are comma-separated; pass as **`--plugin-configs=…`** or **`--plugin-configs` …** (same as other
-optional flags), e.g. `--plugin-configs=NodeStatus,/path/extra.json`.
-Examples:
-```sh
-node-scraper --plugin-configs=NodeStatus run-plugins PciePlugin
-```
-
-```sh
-node-scraper --log-path ./logs --plugin-configs=NodeStatus run-plugins PciePlugin
-```
-
-Using a JSON file:
-```sh
-node-scraper --plugin-configs=plugin_config.json
-```
-Here is an example of a comprehensive plugin config that specifies analyzer args for each plugin:
-```json
-{
-  "global_args": {},
-  "plugins": {
-    "BiosPlugin": {
       "analysis_args": {
-        "exp_bios_version": "3.5"
-      }
-    },
-    "CmdlinePlugin": {
-      "analysis_args": {
-        "cmdline": "imgurl=test NODE=nodename selinux=0 serial console=ttyS1,115200 console=tty0",
-        "required_cmdline" : "selinux=0"
-      }
-    },
-    "DkmsPlugin": {
-      "analysis_args": {
-        "dkms_status": "amdgpu/6.11",
-        "dkms_version" : "dkms-3.1",
-        "regex_match" : true
-      }
-    },
-    "KernelPlugin": {
-      "analysis_args": {
-        "exp_kernel": "5.11-generic"
-      }
-    },
-    "OsPlugin": {
-      "analysis_args": {
-        "exp_os": "Ubuntu 22.04.2 LTS"
-      }
-    },
-    "PackagePlugin": {
-          "analysis_args": {
-            "exp_package_ver": {
-              "gcc": "11.4.0"
-            },
-            "regex_match": false
-          }
-    },
-    "RocmPlugin": {
-      "analysis_args": {
-        "exp_rocm": "6.5"
-      }
-    }
-  },
-  "result_collators": {},
-  "name": "plugin_config",
-  "desc": "My golden config"
-}
-```
-
-#### Reference config: **'gen-reference-config' command**
-This command can be used to generate a reference config that is populated with current system
-configurations. Plugins that use analyzer args (where applicable) will be populated with system
-data.
-
-**Run all registered plugins (AllPlugins config):**
-```sh
-node-scraper --plugin-configs=AllPlugins
-
-```
-
-**Generate a reference config for specific plugins:**
-```sh
-node-scraper --gen-reference-config run-plugins BiosPlugin OsPlugin
-```
-This will generate the following config:
-```json
-{
-  "global_args": {},
-  "plugins": {
-    "BiosPlugin": {
-      "analysis_args": {
-        "exp_bios_version": [
-          "M17"
-        ],
-        "regex_match": false
-      }
-    },
-    "OsPlugin": {
-      "analysis_args": {
-        "exp_os": [
-          "8.10"
-        ],
-        "exact_match": true
+        "expectations": { "*": { "serial_number": "[A-Z0-9]{10,}" } },
+        "min_production_date": "2015-01-01",
+        "min_records": 1,
+        "afids": { "blank_fru": 1 }
       }
     }
   },
   "result_collators": {}
-```
-This config can later be used on a different platform for comparison, using the steps at #2:
-```sh
-node-scraper --plugin-configs=reference_config.json
-
+}
 ```
 
-An alternate way to generate a reference config is by using log files from a previous run. The
-example below uses log files from 'scraper_logs_<path>/':
-```sh
-node-scraper gen-plugin-config --gen-reference-config-from-logs scraper_logs_<path>/ --output-path custom_output_dir
+**Sample plugin config: auto-discovery** (no URIs required; walks the fixed ASSEMBLY_TEMPLATES paths from the Redfish service root):
+
+```json
+{
+  "name": "BmcFruPlugin",
+  "desc": "FRU checks via auto-discovered Redfish Assembly/FRU endpoints",
+  "global_args": {},
+  "plugins": {
+    "BmcFruPlugin": {
+      "collection_args": {
+        "auto_discover": true
+      },
+      "analysis_args": {
+        "min_records": 1
+      }
+    }
+  },
+  "result_collators": {}
+}
 ```
-This will generate a reference config that includes plugins with logged results in
-'scraper_log_<path>' and save the new config to 'custom_output_dir/reference_config.json'.
+
+**`collection_args`**
+- **`uris`**: Redfish paths that expose FRU data (an `Assemblies` array, a collection with inline entries, or a single resource). No endpoints are built in here; every URI comes from this list.
+- **`expand_members`**: Optional (default `true`). GET each collection member that is only an `@odata.id` reference, for both `uris` and `auto_discover` results.
+- **`max_expanded_members`**: Optional (default `256`). Safety cap on member GETs performed for `uris`.
+- **`max_pages`**: Optional (default `200`). Safety cap on `Members@odata.nextLink` continuation pages merged per collection GET (including the first page), so a paginated collection (`uris`, `expand_members` or `auto_discover`) is not truncated to its first page.
+- **`auto_discover`**: Optional (default `false`). If `true`, also walk the fixed `fru_templates.ASSEMBLY_TEMPLATES` resource paths from `discovery_roots` looking for FRU / Assembly data. Combine with `uris` to add endpoints the walk would not reach on a given platform.
+- **`discovery_roots`**: Optional (default `[]`, which uses the active connection's Redfish service root, e.g. `/redfish/v1/`). `auto_discover` starts walking from here. Override to narrow or redirect the walk (for example to a single Chassis instance).
+- **`max_discovery_requests`**: Optional (default `1000`). Safety cap on the total number of GET requests `auto_discover` issues.
+- **`max_discovery_depth`**: Optional (default `10`). Safety cap on how many nested collection levels (for example `Chassis -> ThermalEquipment/CDUs -> Reservoirs -> Filters`) `auto_discover` follows away from a discovery root. The fixed template set never nests more than a handful of levels, so this is a pure safety backstop.
+- **`expand_collections`**: Optional (default unset / auto-detect). Whether `auto_discover` appends a Redfish `$expand` query to each collection GET so members are returned inline, avoiding one extra GET per discovered member. `true` forces it on, `false` always disables it, and leaving it unset auto-detects support from the service root's `ProtocolFeaturesSupported.ExpandQuery`. Regardless of this setting, a collection GET that fails or is rejected with `$expand` (status `400`, `403`, `404`, `405`, `500`, or `501`) is retried once as a plain GET.
+- **`expand_query`**: Optional. Override the exact `$expand` query fragment (for example `"$expand=.($levels=1)"`). When unset, a fragment is derived from the detected `ExpandQuery` capabilities.
+
+**`analysis_args`** (all optional)
+- **`identity_fields`** / **`blank_values`** / **`blank_patterns`**: A record is a *blank FRU* when all identity fields are empty, a placeholder, or an all-zero / all-`0xFF` pattern.
+- **`required_fields`**: Fields that must be non-blank on a populated record (default `part_number`, `serial_number`).
+- **`expectations`**: `{ record-selector-regex or "*": { field: full-match-regex } }`. A non-matching field is reported as a misaligned FRU. Fields are the normalized names (`part_number`, `serial_number`, `manufacturer`, `model`, `version`, `production_date`, `spare_part_number`, `sku`, `name`) or any original key.
+- **`min_production_date`**, **`min_records`**, **`check_corruption`**, **`check_duplicate_serials`**: Additional checks.
+- **`afids`**: `{ finding-type: AFID }`. The AFID is attached to the event data of that finding type (`blank_fru`, `missing_required_field`, `field_mismatch`, `corrupted_field`, `duplicate_serial`, `production_date_too_old`, `too_few_records`).
+
+```sh
+pre-commit install
+```
+
+Sets up pre-commit hooks for code quality checks. On Debian/Ubuntu, you may need: `sudo apt install pre-commit`

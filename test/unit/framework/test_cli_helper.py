@@ -46,6 +46,7 @@ from nodescraper.cli.helper import (
     generate_reference_config_from_logs,
     generate_summary,
     get_plugin_configs,
+    validate_plugin_config_types,
 )
 from nodescraper.configregistry import ConfigRegistry
 from nodescraper.enums import ExecutionStatus, SystemInteractionLevel
@@ -54,6 +55,8 @@ from nodescraper.models.datapluginresult import DataPluginResult
 from nodescraper.models.pluginresult import PluginResult
 from nodescraper.pluginexecutor import PluginExecutor
 from nodescraper.pluginregistry import PluginRegistry
+from nodescraper.plugins.inband.amdsmi.amdsmi_plugin import AmdSmiPlugin
+from nodescraper.plugins.inband.journal.journal_plugin import JournalPlugin
 
 
 def test_generate_reference_config(plugin_registry):
@@ -76,8 +79,35 @@ def test_generate_reference_config(plugin_registry):
     ]
 
     ref_config = generate_reference_config(results, plugin_registry, logging.getLogger())
-    dump = ref_config.dict()
+    dump = ref_config.model_dump()
     assert dump["plugins"] == {"TestPluginA": {"analysis_args": {"model_attr": 17}}}
+
+
+def test_generate_reference_config_missing_data_model_warning(plugin_registry, caplog):
+    """The 'data model not found' warning must be formattable."""
+    caplog.set_level(logging.WARNING)
+    results = [
+        PluginResult(
+            status=ExecutionStatus.OK,
+            source="TestPluginA",
+            message="Plugin tasks completed successfully",
+            result_data=DataPluginResult(
+                system_data=None,
+                collection_result=TaskResult(
+                    status=ExecutionStatus.OK,
+                    task="BiosCollector",
+                    parent="TestPluginA",
+                    artifacts=[],
+                ),
+            ),
+        )
+    ]
+
+    generate_reference_config(results, plugin_registry, logging.getLogger())
+
+    records = [r for r in caplog.records if "data model not found" in r.msg]
+    assert len(records) == 1
+    assert "TestPluginA" in records[0].getMessage()
 
 
 def test_get_plugin_configs():
@@ -136,7 +166,7 @@ def test_config_builder(plugin_registry):
 
     config = build_config(
         config_reg=ConfigRegistry(
-            config_path=os.path.join(os.path.dirname(__file__), "fixtures"),
+            config_path=os.path.join(os.path.dirname(__file__), "fixtures", "valid_configs"),
             load_entry_point_configs=False,
         ),
         plugin_reg=plugin_registry,
@@ -299,3 +329,113 @@ def test_generate_summary(tmp_path):
         rows = list(csv.DictReader(f))
         assert len(rows) == 1
         assert rows[0]["plugin"] == "PluginA"
+
+
+def test_get_plugin_configs_must_copy_to_build_its_configs_to_avoid_mutation():
+    """cli --skip-sudo mutates the returned config in place; it must not corrupt the built-in."""
+    built_in_configs = {"MyConfig": PluginConfig(name="MyConfig")}
+
+    plugin_configs = get_plugin_configs(
+        system_interaction_level="INTERACTIVE",
+        plugin_config_input=["MyConfig"],
+        built_in_configs=built_in_configs,
+        parsed_plugin_args={},
+        plugin_subparser_map={},
+    )
+
+    # this is exactly what nodescraper/cli/cli.py does for --skip-sudo
+    plugin_configs[-1].global_args.setdefault("collection_args", {})["skip_sudo"] = True
+    # Ensure that skip_sudo is there
+    assert plugin_configs[-1].global_args["collection_args"]["skip_sudo"] is True
+
+    assert built_in_configs["MyConfig"].global_args == {}
+
+
+def test_dump_to_csv_logs_success_when_written(tmp_path: Path):
+    """Baseline: a successful write reports the output file."""
+    from unittest.mock import MagicMock
+
+    mock_logger = MagicMock()
+    out_file = str(tmp_path / "out.csv")
+
+    dump_to_csv([{"a": "1"}], out_file, ["a"], mock_logger)
+
+    mock_logger.error.assert_not_called()
+    mock_logger.info.assert_called_once()
+
+
+def test_dump_to_csv_does_not_log_success_when_write_fails(tmp_path: Path):
+    """A failed write must not be reported as data written to the csv file."""
+    from unittest.mock import MagicMock
+
+    mock_logger = MagicMock()
+    # parent dir does not exist, so open() fails
+    out_file = str(tmp_path / "missing_dir" / "out.csv")
+
+    dump_to_csv([{"a": "1"}], out_file, ["a"], mock_logger)
+
+    mock_logger.error.assert_called_once()
+    mock_logger.info.assert_not_called()
+
+
+def _plugin_registry():
+    return SimpleNamespace(plugins={"JournalPlugin": JournalPlugin, "AmdSmiPlugin": AmdSmiPlugin})
+
+
+def test_validate_plugin_config_types_accepts_matching_values():
+    validate_plugin_config_types(
+        [
+            PluginConfig(
+                plugins={
+                    "JournalPlugin": {"collection_args": {"boot": [0, -1]}},
+                    "AmdSmiPlugin": {"analysis_args": {"check_fabric": False}},
+                }
+            )
+        ],
+        _plugin_registry(),
+    )
+
+
+def test_validate_plugin_config_types_reports_wrong_types():
+    with pytest.raises(argparse.ArgumentTypeError) as exc_info:
+        validate_plugin_config_types(
+            [
+                PluginConfig(
+                    global_args={"analysis_args": {"check_fabric": "pod"}},
+                    plugins={
+                        "JournalPlugin": {"collection_args": {"boot": "current"}},
+                        "AmdSmiPlugin": {},
+                        "MissingPlugin": {},
+                    },
+                )
+            ],
+            _plugin_registry(),
+        )
+
+    message = str(exc_info.value)
+    assert "JournalPlugin" in message
+    assert "boot" in message
+    assert "AmdSmiPlugin" in message
+    assert "check_fabric" in message
+    assert "MissingPlugin" in message
+
+
+def test_validate_plugin_config_types_rejects_non_object_args():
+    with pytest.raises(argparse.ArgumentTypeError, match="must be an object"):
+        validate_plugin_config_types(
+            [PluginConfig(plugins={"JournalPlugin": {"collection_args": "boot"}})],
+            _plugin_registry(),
+        )
+
+
+def test_validate_plugin_config_types_allows_null_plugin_args():
+    validate_plugin_config_types(
+        [
+            PluginConfig(
+                plugins={
+                    "JournalPlugin": {"collection_args": None, "analysis_args": None},
+                }
+            )
+        ],
+        _plugin_registry(),
+    )

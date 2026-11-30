@@ -1,0 +1,37 @@
+{
+  "global_args": {},
+  "plugins": {
+    "DmesgPlugin": {
+      "analysis_args": {
+        "check_unknown_dmesg_errors": false,
+        "interval_to_collapse_event": 60,
+        "num_timestamps": 3,
+        "error_regex": [
+          {
+            "regex": "MY_CUSTOM_ERROR.*",
+            "message": "My Custom Error Detected",
+            "event_category": "SW_DRIVER",
+            "event_priority": 3
+          },
+          {
+            "regex": "APPLICATION_CRASH: .*",
+            "message": "Application Crash",
+            "event_category": "SW_DRIVER",
+            "event_priority": 4
+          }
+        ],
+        "priority_override_rules": [
+          {
+            "message": "Application Crash",
+            "new_priority": "ERROR"
+          },
+          {
+            "event_category": "SW_DRIVER",
+            "new_priority": "WARNING"
+          }
+        ]
+      }
+    }
+  },
+  "result_collators": {}
+}

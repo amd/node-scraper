@@ -5,33 +5,35 @@
 | Plugin | Collection | Analyzer Args | Collection Args | DataModel | Collector | Analyzer |
 | --- | --- | --- | --- | --- | --- | --- |
 | GenericCollectionPlugin | Runs each command from collection_args.commands on the target (in-band host or BMC over OOB SSH).<br>Commands are user-configured; there are no fixed CMD_\* class fields. | **Analyzer Args:**<br>- `checks`: list[nodescraper.plugins.generic_collection.analyzer_args.CommandCheck] — Per-command validation rules keyed by collected command name. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `commands`: list[nodescraper.plugins.generic_collection.collector_args.CommandSpec] — Named commands to run. Each entry must include 'name' and 'command'. Prefer small textual stdout; see class docstring...<br>- `sudo`: bool — Default sudo setting for commands that do not specify sudo.<br>- `timeout`: int — Default per-command timeout in seconds.<br>- `include_stdout`: bool — Default: include each command's stdout in collected results for analysis. When false, stdout is omitted from stored r... | [GenericCollectionDataModel](#GenericCollectionDataModel-Model) | [GenericCollectionCollector](#Collector-Class-GenericCollectionCollector) | [GenericAnalyzer](#Data-Analyzer-Class-GenericAnalyzer) |
-| AmdSmiPlugin | bad-pages<br>firmware --json<br>list --json<br>metric -g all<br>partition --json<br>process --json<br>ras --cper --folder={folder}<br>ras --afid --cper-file {cper_file}<br>static -g all --json<br>static -g {gpu_id} --json<br>topology<br>version --json<br>xgmi -l<br>xgmi -m | **Analyzer Args:**<br>- `check_static_data`: bool — If True, run static data checks (e.g. driver version, partition mode).<br>- `expected_gpu_processes`: Optional[int] — Expected number of GPU processes.<br>- `expected_max_power`: Optional[int] — Expected maximum power value (e.g. watts).<br>- `expected_power_management`: Optional[str] — Expected amd-smi metric power_management value per GPU (e.g. DISABLED for active/full power, ENABLED for power-manage...<br>- `expected_driver_version`: Optional[str] — Expected AMD driver version string.<br>- `expected_memory_partition_mode`: Optional[str] — Expected memory partition mode (e.g. sp3, dp).<br>- `expected_compute_partition_mode`: Optional[str] — Expected compute partition mode.<br>- `expected_firmware_versions`: Optional[dict[str, str]] — Expected firmware versions keyed by amd-smi fw_id (e.g. PLDM_BUNDLE).<br>- `l0_to_recovery_count_error_threshold`: Optional[int] — L0-to-recovery count above which an error is raised.<br>- `l0_to_recovery_count_warning_threshold`: Optional[int] — L0-to-recovery count above which a warning is raised.<br>- `vendorid_ep`: Optional[str] — Expected endpoint vendor ID (e.g. for PCIe).<br>- `vendorid_ep_vf`: Optional[str] — Expected endpoint VF vendor ID.<br>- `devid_ep`: Optional[str] — Expected endpoint device ID.<br>- `devid_ep_vf`: Optional[str] — Expected endpoint VF device ID.<br>- `sku_name`: Optional[str] — Expected SKU name string for GPU.<br>- `expected_xgmi_speed`: Optional[list[float]] — Expected xGMI speed value(s) (e.g. link rate).<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for time-windowed analysis.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for time-windowed analysis. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `analysis_firmware_ids`: Optional[list[str]] — amd-smi fw_id values to record in analysis_ref.firmware_versions<br>- `cper_file_path`: Optional[str] — Path to CPER folder or file for RAS AFID collection (ras --afid --cper-file). | [AmdSmiDataModel](#AmdSmiDataModel-Model) | [AmdSmiCollector](#Collector-Class-AmdSmiCollector) | [AmdSmiAnalyzer](#Data-Analyzer-Class-AmdSmiAnalyzer) |
-| BiosPlugin | sh -c 'cat /sys/devices/virtual/dmi/id/bios_version'<br>wmic bios get SMBIOSBIOSVersion /Value | **Analyzer Args:**<br>- `exp_bios_version`: list[str] — Expected BIOS version(s) to match against collected value (str or list).<br>- `regex_match`: bool — If True, match exp_bios_version as regex; otherwise exact match. | - | [BiosDataModel](#BiosDataModel-Model) | [BiosCollector](#Collector-Class-BiosCollector) | [BiosAnalyzer](#Data-Analyzer-Class-BiosAnalyzer) |
+| AmdSmiFlavorPlugin | bad-pages<br>metric --cpu-dimm-pow-consumption {dimm_addr}<br>metric --cpu-dimm-temp-range-rate {dimm_addr}<br>metric --cpu-dimm-thermal-sensor {dimm_addr}<br>metric --cpu-io-bandwidth {bw} {link_id}<br>metric --cpu-lclk-dpm-level {nbio_id}<br>metric --cpu-svi3-vr-controller-temp 0<br>metric --cpu-svi3-vr-controller-temp 1 {rail_index}<br>metric --cpu-xgmi-bandwidth {bw} {link_id}<br>fabric<br>firmware<br>list<br>metric -g all<br>metric --core all<br>metric --cpu all<br>node<br>partition<br>process<br>ras --cper --folder={folder}<br>ras --afid --cper-file {cper_file}<br>static -g all<br>static -g {gpu_id}<br>topology<br>version<br>xgmi -l<br>xgmi -m | **Analyzer Args:**<br>- `check_static_data`: bool — If True, run static data checks (e.g. driver version, partition mode).<br>- `expected_gpu_processes`: Optional[int] — Expected number of GPU processes.<br>- `expected_max_power`: Optional[int] — Expected maximum power value (e.g. watts).<br>- `power`: Optional[nodescraper.plugins.inband.amdsmi.analyzer_args.PowerConfig] — GPU power-cap consistency policy.<br>- `expected_power_management`: Optional[str] — Expected amd-smi metric power_management value per GPU (e.g. DISABLED for active/full power, ENABLED for power-manage...<br>- `expected_driver_version`: Optional[str] — Expected AMD driver version string.<br>- `expected_memory_partition_mode`: Optional[str] — Expected memory partition mode (e.g. sp3, dp).<br>- `expected_compute_partition_mode`: Optional[str] — Expected compute partition mode.<br>- `expected_firmware_versions`: Optional[dict[str, str]] — Expected firmware versions keyed by amd-smi fw_id (e.g. PLDM_BUNDLE).<br>- `gpu_memory`: Optional[nodescraper.plugins.inband.amdsmi.analyzer_args.GpuMemoryConfig] — Minimum free VRAM threshold to validate for each GPU.<br>- `min_hbm_gib_per_gpu`: Optional[float] — Minimum HBM capacity in GiB required on each GPU. Compared to amd-smi static vram size.<br>- `ecc_required`: bool — When true, require UMC RAS ENABLED on each GPU. That block state is the in-band proxy for HBM ECC being on.<br>- `check_xgmi_or_peer_links_status`: bool — Check XGMI or peer-link status for each GPU.<br>- `l0_to_recovery_count_error_threshold`: Optional[int] — L0-to-recovery count above which an error is raised.<br>- `l0_to_recovery_count_warning_threshold`: Optional[int] — L0-to-recovery count above which a warning is raised.<br>- `vendorid_ep`: Optional[str] — Expected endpoint vendor ID (e.g. for PCIe).<br>- `vendorid_ep_vf`: Optional[str] — Expected endpoint VF vendor ID.<br>- `devid_ep`: Optional[str] — Expected endpoint device ID.<br>- `devid_ep_vf`: Optional[str] — Expected endpoint VF device ID.<br>- `sku_name`: Optional[str] — Expected SKU name string for GPU.<br>- `expected_xgmi_speed`: Optional[list[float]] — Expected xGMI speed value(s) (e.g. link rate).<br>- `expected_accel_state`: str — Expected amd-smi fabric accel_state value.<br>- `expected_fabric_type`: str — Expected amd-smi fabric fabric_type value.<br>- `check_fabric`: bool — Check amd-smi fabric state and pod layout. Set true on pod nodes.<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for time-windowed analysis.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for time-windowed analysis. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `analysis_firmware_ids`: Optional[list[str]] — amd-smi fw_id values to record in analysis_ref.firmware_versions<br>- `cper_file_path`: Optional[str] — Path to CPER folder or file for RAS AFID collection (ras --afid --cper-file). | [AmdSmiFlavorDataModel](#AmdSmiFlavorDataModel-Model) | [AmdSmiFlavorCollector](#Collector-Class-AmdSmiFlavorCollector) | [AmdSmiAnalyzer](#Data-Analyzer-Class-AmdSmiAnalyzer) |
+| AmdSmiPlugin | bad-pages<br>metric --cpu-dimm-pow-consumption {dimm_addr}<br>metric --cpu-dimm-temp-range-rate {dimm_addr}<br>metric --cpu-dimm-thermal-sensor {dimm_addr}<br>metric --cpu-io-bandwidth {bw} {link_id}<br>metric --cpu-lclk-dpm-level {nbio_id}<br>metric --cpu-svi3-vr-controller-temp 0<br>metric --cpu-svi3-vr-controller-temp 1 {rail_index}<br>metric --cpu-xgmi-bandwidth {bw} {link_id}<br>fabric<br>firmware<br>list<br>metric -g all<br>metric --core all<br>metric --cpu all<br>node<br>partition<br>process<br>ras --cper --folder={folder}<br>ras --afid --cper-file {cper_file}<br>static -g all<br>static -g {gpu_id}<br>topology<br>version<br>xgmi -l<br>xgmi -m | **Analyzer Args:**<br>- `check_static_data`: bool — If True, run static data checks (e.g. driver version, partition mode).<br>- `expected_gpu_processes`: Optional[int] — Expected number of GPU processes.<br>- `expected_max_power`: Optional[int] — Expected maximum power value (e.g. watts).<br>- `power`: Optional[nodescraper.plugins.inband.amdsmi.analyzer_args.PowerConfig] — GPU power-cap consistency policy.<br>- `expected_power_management`: Optional[str] — Expected amd-smi metric power_management value per GPU (e.g. DISABLED for active/full power, ENABLED for power-manage...<br>- `expected_driver_version`: Optional[str] — Expected AMD driver version string.<br>- `expected_memory_partition_mode`: Optional[str] — Expected memory partition mode (e.g. sp3, dp).<br>- `expected_compute_partition_mode`: Optional[str] — Expected compute partition mode.<br>- `expected_firmware_versions`: Optional[dict[str, str]] — Expected firmware versions keyed by amd-smi fw_id (e.g. PLDM_BUNDLE).<br>- `gpu_memory`: Optional[nodescraper.plugins.inband.amdsmi.analyzer_args.GpuMemoryConfig] — Minimum free VRAM threshold to validate for each GPU.<br>- `min_hbm_gib_per_gpu`: Optional[float] — Minimum HBM capacity in GiB required on each GPU. Compared to amd-smi static vram size.<br>- `ecc_required`: bool — When true, require UMC RAS ENABLED on each GPU. That block state is the in-band proxy for HBM ECC being on.<br>- `check_xgmi_or_peer_links_status`: bool — Check XGMI or peer-link status for each GPU.<br>- `l0_to_recovery_count_error_threshold`: Optional[int] — L0-to-recovery count above which an error is raised.<br>- `l0_to_recovery_count_warning_threshold`: Optional[int] — L0-to-recovery count above which a warning is raised.<br>- `vendorid_ep`: Optional[str] — Expected endpoint vendor ID (e.g. for PCIe).<br>- `vendorid_ep_vf`: Optional[str] — Expected endpoint VF vendor ID.<br>- `devid_ep`: Optional[str] — Expected endpoint device ID.<br>- `devid_ep_vf`: Optional[str] — Expected endpoint VF device ID.<br>- `sku_name`: Optional[str] — Expected SKU name string for GPU.<br>- `expected_xgmi_speed`: Optional[list[float]] — Expected xGMI speed value(s) (e.g. link rate).<br>- `expected_accel_state`: str — Expected amd-smi fabric accel_state value.<br>- `expected_fabric_type`: str — Expected amd-smi fabric fabric_type value.<br>- `check_fabric`: bool — Check amd-smi fabric state and pod layout. Set true on pod nodes.<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for time-windowed analysis.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for time-windowed analysis. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `analysis_firmware_ids`: Optional[list[str]] — amd-smi fw_id values to record in analysis_ref.firmware_versions<br>- `cper_file_path`: Optional[str] — Path to CPER folder or file for RAS AFID collection (ras --afid --cper-file). | [AmdSmiDataModel](#AmdSmiDataModel-Model) | [AmdSmiCollector](#Collector-Class-AmdSmiCollector) | [AmdSmiAnalyzer](#Data-Analyzer-Class-AmdSmiAnalyzer) |
+| BiosPlugin | sh -c 'cat /sys/devices/virtual/dmi/id/bios_version'<br>smbiosDump &#124; grep -A5 'BIOS Info (Type 0)' &#124; grep 'Version:' &#124; head -1<br>smbiosDump &#124; grep -A20 'System Info (Type 1)'<br>sh -c 'cat /sys/devices/virtual/dmi/id/product_name'<br>wmic computersystem get Manufacturer,Model /Value<br>sh -c 'cat /sys/devices/virtual/dmi/id/sys_vendor'<br>wmic bios get SMBIOSBIOSVersion /Value | **Analyzer Args:**<br>- `exp_bios_version`: list[str] — Expected BIOS version(s) to match against collected value (str or list).<br>- `exp_server_vendor`: list[str] — Expected server vendor(s) from DMI system manufacturer (str or list).<br>- `exp_server_model`: list[str] — Expected server model(s) from DMI system product name (str or list).<br>- `regex_match`: bool — If True, match expected BIOS, vendor, and model values as regex; otherwise exact match. | - | [BiosDataModel](#BiosDataModel-Model) | [BiosCollector](#Collector-Class-BiosCollector) | [BiosAnalyzer](#Data-Analyzer-Class-BiosAnalyzer) |
 | CmdlinePlugin | cat /proc/cmdline | **Analyzer Args:**<br>- `required_cmdline`: Union[str, List] — Command-line parameters that must be present (e.g. 'pci=bfsort').<br>- `banned_cmdline`: Union[str, List] — Command-line parameters that must not be present.<br>- `os_overrides`: Dict[str, nodescraper.plugins.inband.cmdline.cmdlineconfig.OverrideConfig] — Per-OS overrides for required_cmdline and banned_cmdline (keyed by OS identifier).<br>- `platform_overrides`: Dict[str, nodescraper.plugins.inband.cmdline.cmdlineconfig.OverrideConfig] — Per-platform overrides for required_cmdline and banned_cmdline (keyed by platform). | - | [CmdlineDataModel](#CmdlineDataModel-Model) | [CmdlineCollector](#Collector-Class-CmdlineCollector) | [CmdlineAnalyzer](#Data-Analyzer-Class-CmdlineAnalyzer) |
-| DeviceEnumerationPlugin | powershell -Command "(Get-WmiObject -Class Win32_Processor &#124; Measure-Object).Count"<br>lspci -d {vendorid_ep}: &#124; grep -iE 'VGA&#124;Display&#124;3D&#124;Processing accelerators&#124;Co-processor&#124;Accelerator' &#124; grep -vi 'Virtual Function' &#124; wc -l<br>powershell -Command "(wmic path win32_VideoController get name &#124; findstr AMD &#124; Measure-Object).Count"<br>lscpu<br>lshw<br>lspci -d {vendorid_ep}: &#124; grep -i 'Virtual Function' &#124; wc -l<br>powershell -Command "(Get-VMHostPartitionableGpu &#124; Measure-Object).Count" | **Analyzer Args:**<br>- `cpu_count`: Optional[list[int]] — Expected CPU count(s); pass as int or list of ints. Analysis passes if actual is in list.<br>- `gpu_count`: Optional[list[int]] — Expected GPU count(s); pass as int or list of ints. Analysis passes if actual is in list.<br>- `vf_count`: Optional[list[int]] — Expected virtual function count(s); pass as int or list of ints. Analysis passes if actual is in list. | - | [DeviceEnumerationDataModel](#DeviceEnumerationDataModel-Model) | [DeviceEnumerationCollector](#Collector-Class-DeviceEnumerationCollector) | [DeviceEnumerationAnalyzer](#Data-Analyzer-Class-DeviceEnumerationAnalyzer) |
-| DimmPlugin | sh -c 'dmidecode -t 17 &#124; tr -s " " &#124; grep -v "Volatile\&#124;None\&#124;Module" &#124; grep Size' 2>/dev/null<br>dmidecode<br>wmic memorychip get Capacity | - | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `skip_sudo`: bool — If True, do not use sudo when running dmidecode or wmic for memory info. | [DimmDataModel](#DimmDataModel-Model) | [DimmCollector](#Collector-Class-DimmCollector) | - |
+| DeviceEnumerationPlugin | esxcli hardware cpu global get &#124; awk '/CPU Packages:/ {print $NF}'<br>powershell -Command "(Get-WmiObject -Class Win32_Processor &#124; Measure-Object).Count"<br>powershell -NoProfile -Command "`$p = &#64;(Get-CimInstance -ClassName Win32_Processor); `$cores = (`$p &#124; Measure-Object -Property NumberOfCores -Sum).Sum; `$map = &#64;{0='i686'; 5='arm'; 6='ia64'; 9='x86_64'; 12='aarch64'}; `$arch = `$map[[int]`$p[0].Architecture]; Write-Output ('Architecture=' + `$arch); Write-Output ('Cores=' + `$cores)"<br>lspci -d {vendorid_ep}: &#124; grep -iE 'VGA&#124;Display&#124;3D&#124;Processing accelerators&#124;Co-processor&#124;Accelerator' &#124; grep -vi 'Virtual Function' &#124; wc -l<br>powershell -Command "(wmic path win32_VideoController get name &#124; findstr AMD &#124; Measure-Object).Count"<br>lscpu<br>lshw<br>esxcli hardware pci list &#124; grep -iE '^ \*Device ID: 0x0\*{device_id}([^0-9a-f]&#124;$)' &#124; wc -l<br>lspci -d {vendorid_ep}: &#124; grep -i 'Virtual Function' &#124; wc -l<br>powershell -Command "(Get-VMHostPartitionableGpu &#124; Measure-Object).Count" | **Analyzer Args:**<br>- `cpu_count`: Optional[list[int]] — Expected CPU socket count(s) from lscpu Socket(s); pass as int or list of ints.<br>- `cpu_architecture`: Optional[list[str]] — Expected CPU architecture(s) from lscpu Architecture (e.g. x86_64).<br>- `min_cpu_cores`: Optional[int] — Minimum physical CPU cores, Core(s) per socket times Socket(s). This is not the logical CPU count from nproc.<br>- `gpu_count`: Optional[list[int]] — Expected GPU count(s); pass as int or list of ints. Analysis passes if actual is in list.<br>- `vf_count`: Optional[list[int]] — Expected virtual function count(s); pass as int or list of ints. Analysis passes if actual is in list. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `devid_ep`: Optional[int] — Expected GPU PF PCI device ID (int, e.g. 0x75a3) for ESXi device counting.<br>- `devid_ep_vf`: Optional[int] — Expected GPU VF PCI device ID (int) for ESXi VF counting. | [DeviceEnumerationDataModel](#DeviceEnumerationDataModel-Model) | [DeviceEnumerationCollector](#Collector-Class-DeviceEnumerationCollector) | [DeviceEnumerationAnalyzer](#Data-Analyzer-Class-DeviceEnumerationAnalyzer) |
+| DimmPlugin | dmidecode -q --type 17<br>dmidecode<br>wmic memorychip get /format:csv | - | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `skip_sudo`: bool — If True, do not use sudo when running dmidecode or wmic for memory info. | [DimmDataModel](#DimmDataModel-Model) | [DimmCollector](#Collector-Class-DimmCollector) | - |
 | DkmsPlugin | dkms status<br>dkms --version | **Analyzer Args:**<br>- `dkms_status`: Union[str, list] — Expected dkms status string(s) to match (e.g. 'amd/1.0.0'). At least one of dkms_status or dkms_version required.<br>- `dkms_version`: Union[str, list] — Expected dkms version string(s) to match. At least one of dkms_status or dkms_version required.<br>- `regex_match`: bool — If True, match dkms_status and dkms_version as regex; otherwise exact match. | - | [DkmsDataModel](#DkmsDataModel-Model) | [DkmsCollector](#Collector-Class-DkmsCollector) | [DkmsAnalyzer](#Data-Analyzer-Class-DkmsAnalyzer) |
-| DmesgPlugin | dmesg --time-format iso -x<br>ls -1 /var/log/dmesg\* 2>/dev/null &#124; grep -E '^/var/log/dmesg(\.[0-9]+(\.gz)?)?$' &#124;&#124; true | **Built-in Regexes:**<br>- Out of memory error: `(?:oom_kill_process.*)&#124;(?:Out of memory.*)`<br>- I/O Page Fault: `IO_PAGE_FAULT`<br>- Kernel Panic: `\bkernel panic\b.*`<br>- SQ Interrupt: `sq_intr`<br>- SRAM ECC: `sram_ecc.*`<br>- Failed to load driver. IP hardware init error.: `\[amdgpu\]\] \*ERROR\* hw_init of IP block.*`<br>- Failed to load driver. IP software init error.: `\[amdgpu\]\] \*ERROR\* sw_init of IP block.*`<br>- Real Time throttling activated: `sched: RT throttling activated.*`<br>- RCU preempt detected stalls: `rcu_preempt detected stalls.*`<br>- RCU preempt self-detected stall: `rcu_preempt self-detected stall.*`<br>- QCM fence timeout: `qcm fence wait loop timeout.*`<br>- General protection fault: `(?:[\w-]+(?:\[[0-9.]+\])?\s+)?general protectio...`<br>- Segmentation fault: `(?:segfault.*in .*\[)&#124;(?:[Ss]egmentation [Ff]au...`<br>- Failed to disallow cf state: `amdgpu: Failed to disallow cf state.*`<br>- Failed to terminate tmr: `\*ERROR\* Failed to terminate tmr.*`<br>- Suspend of IP block failed: `\*ERROR\* suspend of IP block <\w+> failed.*`<br>- amdgpu Page Fault: `(amdgpu \w{4}:\w{2}:\w{2}\.\w:\s+amdgpu:\s+\[\S...`<br>- Page Fault: `page fault for address.*`<br>- Fatal error during GPU init: `(?:amdgpu)(.*Fatal error during GPU init)&#124;(Fata...`<br>- PCIe AER Error Status: `(pcieport [\w:.]+: AER: aer_status:[^\n]*(?:\n[...`<br>- PCIe AER Correctable Error Status: `(.*aer_cor_status: 0x[0-9a-fA-F]+, aer_cor_mask...`<br>- PCIe AER Uncorrectable Error Status: `(.*aer_uncor_status: 0x[0-9a-fA-F]+, aer_uncor_...`<br>- PCIe AER Uncorrectable Error Severity with TLP Header: `(.*aer_uncor_severity: 0x[0-9a-fA-F]+.*)(\n.*TL...`<br>- Failed to read journal file: `Failed to read journal file.*`<br>- Journal file corrupted or uncleanly shut down: `journal corrupted or uncleanly shut down.*`<br>- ACPI BIOS Error: `ACPI BIOS Error`<br>- ACPI Error: `ACPI Error`<br>- Filesystem corrupted!: `EXT4-fs error \(device .*\):`<br>- Error in buffered IO, check filesystem integrity: `(Buffer I\/O error on dev)(?:ice)? (\w+)`<br>- PCIe card no longer present: `pcieport (\w+:\w+:\w+\.\w+):\s+(\w+):\s+(Slot\(...`<br>- PCIe Link Down: `pcieport (\w+:\w+:\w+\.\w+):\s+(\w+):\s+(Slot\(...`<br>- Mismatched clock configuration between PCIe device and host: `pcieport (\w+:\w+:\w+\.\w+):\s+(\w+):\s+(curren...`<br>- RAS Correctable Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- RAS Uncorrectable Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- RAS Deferred Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- RAS Corrected PCIe Error: `((?:\[Hardware Error\]:\s+)?event severity: cor...`<br>- GPU Reset: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- GPU reset failed: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- ACA Error: `(Accelerator Check Architecture[^\n]*)(?:\n[^\n...`<br>- ACA Error: `(Accelerator Check Architecture[^\n]*)(?:\n[^\n...`<br>- MCE Corrected Error: `\[Hardware Error\]:[^\n]*MC\d+_STATUS\[[^\]]*\&#124;...`<br>- MCE Uncorrected Error: `\[Hardware Error\]:[^\n]*MC\d+_STATUS\[[^\]]*\&#124;...`<br>- Mode 2 Reset Failed: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)? (...`<br>- RAS Corrected Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- SGX Error: `x86/cpu: SGX disabled by BIOS`<br>- MMP Error: `Failed to load MMP firmware qat_4xxx_mmp.bin`<br>- GPU Throttled: `amdgpu \w{4}:\w{2}:\w{2}.\w: amdgpu: WARN: GPU ...`<br>- RAS Poison Consumed: `amdgpu[ 0-9a-fA-F:.]+:(?:\s*amdgpu:)?\s+(?:{\d+...`<br>- RAS Poison created: `amdgpu[ 0-9a-fA-F:.]+:(?:\s*amdgpu:)?\s+(?:{\d+...`<br>- Bad page threshold exceeded: `(amdgpu: Saved bad pages (\d+) reaches threshol...`<br>- RAS Hardware Error: `Hardware error from APEI Generic Hardware Error...`<br>- Error Address: `Error Address.*(?:\s.*)`<br>- RAS EDR Event: `EDR: EDR event received`<br>- DPC Event: `DPC: .*`<br>- LNet: ko2iblnd has no matching interfaces: `(?:\[[^\]]+\]\s*)?LNetError:.*ko2iblnd:\s*No ma...`<br>- LNet: Error starting up LNI: `(?:\[[^\]]+\]\s*)?LNetError:\s*.*Error\s*-?\d+\...`<br>- Lustre: network initialisation failed: `LustreError:.*ptlrpc_init_portals\(\).*network ...`<br>**Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for analysis (ISO format). Only events on or after this time are analyzed.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for analysis (ISO format). Only events before this time are analyzed.<br>- `check_unknown_dmesg_errors`: Optional[bool] — If True, treat unknown/unmatched dmesg error lines as failures.<br>- `exclude_category`: Optional[set[str]] — Set of error categories to exclude from analysis.<br>- `interval_to_collapse_event`: int — Seconds within which repeated events are collapsed into one (for rate limiting).<br>- `num_timestamps`: int — Number of timestamps to include per event in output.<br>- `error_regex`: Union[list[nodescraper.base.regexanalyzer.ErrorRegex], list[dict], NoneType] — Custom error regex patterns; each item can be ErrorRegex or dict with category/pattern.<br>- `priority_override_rules`: Optional[list[dict]] — Rules to override the priority of matched ErrorRegex objects. Each rule is a dict where all keys except 'new_priority...<br>- `mce_threshold`: Optional[int] — When set, raise ERROR if correctable MCE/RAS error count for any component (CPU, GPU BDF/block, etc.) reaches or exce...<br>- `ignore_match_rules`: Optional[list[dict[str, object]]] — Rules that skip regex matches during analysis. Each rule may use line_regex, match_regex, message, and/or mce_banks.... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `collect_rotated_logs`: bool — If True, also collect rotated dmesg log files from /var/log/dmesg\*.<br>- `skip_sudo`: bool — If True, do not use sudo when running dmesg or listing log files.<br>- `log_dmesg_data`: bool — If True, log the collected dmesg output in artifacts. | [DmesgData](#DmesgData-Model) | [DmesgCollector](#Collector-Class-DmesgCollector) | [DmesgAnalyzer](#Data-Analyzer-Class-DmesgAnalyzer) |
+| DmesgPlugin | dmesg --time-format iso -x<br>cat /var/log/vmkernel.log<br>ls -1 /var/log/dmesg\* 2>/dev/null &#124; grep -E '^/var/log/dmesg(\.[0-9]+(\.gz)?)?$' &#124;&#124; true<br>ls -1 /var/log/vmkernel.\* 2>/dev/null &#124; grep -E '^/var/log/vmkernel\.[0-9]+(\.gz)?$' &#124;&#124; true | **Built-in Regexes:**<br>- Out of memory error: `(?:oom_kill_process.*)&#124;(?:Out of memory.*)`<br>- I/O Page Fault: `IO_PAGE_FAULT`<br>- Kernel Panic: `\bkernel panic\b.*`<br>- Hung task detected: `INFO:\s+task \S+:\d+ blocked for more than \d+ ...`<br>- SQ Interrupt: `sq_intr`<br>- SRAM ECC: `sram_ecc.*`<br>- Failed to load driver. IP hardware init error.: `\[amdgpu\]\] \*ERROR\* hw_init of IP block.*`<br>- MES failed to respond: `amdgpu.*MES\(\d+,\s*\d+\) failed to respond to ...`<br>- Failed to load driver. IP software init error.: `\[amdgpu\]\] \*ERROR\* sw_init of IP block.*`<br>- Real Time throttling activated: `sched: RT throttling activated.*`<br>- RCU preempt detected stalls: `rcu_preempt detected stalls.*`<br>- RCU preempt self-detected stall: `rcu_preempt self-detected stall.*`<br>- QCM fence timeout: `qcm fence wait loop timeout.*`<br>- General protection fault: `(?:[\w-]+(?:\[[0-9.]+\])?\s+)?general protectio...`<br>- Segmentation fault: `(?:segfault.*in .*\[)&#124;(?:[Ss]egmentation [Ff]au...`<br>- Failed to disallow cf state: `amdgpu: Failed to disallow cf state.*`<br>- Failed to terminate tmr: `\*ERROR\* Failed to terminate tmr.*`<br>- Suspend of IP block failed: `\*ERROR\* suspend of IP block <\w+> failed.*`<br>- amdgpu Page Fault: `(amdgpu \w{4}:\w{2}:\w{2}\.\w:\s+amdgpu:\s+\[\S...`<br>- Page Fault: `page fault for address.*`<br>- Fatal error during GPU init: `(?:amdgpu)(.*Fatal error during GPU init)&#124;(Fata...`<br>- PCIe AER Error Status: `(pcieport [\w:.]+: AER: aer_status:[^\n]*(?:\n[...`<br>- PCIe AER Correctable Error Status: `(.*aer_cor_status: 0x[0-9a-fA-F]+, aer_cor_mask...`<br>- PCIe AER Uncorrectable Error Status: `(.*aer_uncor_status: 0x[0-9a-fA-F]+, aer_uncor_...`<br>- PCIe AER Uncorrectable Error Severity with TLP Header: `(.*aer_uncor_severity: 0x[0-9a-fA-F]+.*)(\n.*TL...`<br>- Failed to read journal file: `Failed to read journal file.*`<br>- Journal file corrupted or uncleanly shut down: `journal corrupted or uncleanly shut down.*`<br>- ACPI BIOS Error: `ACPI BIOS Error`<br>- ACPI Error: `ACPI Error`<br>- Filesystem corrupted!: `EXT4-fs error \(device .*\):`<br>- Error in buffered IO, check filesystem integrity: `(Buffer I\/O error on dev)(?:ice)? (\w+)`<br>- PCIe card no longer present: `pcieport (\w+:\w+:\w+\.\w+):\s+(\w+):\s+(Slot\(...`<br>- PCIe Link Down: `pcieport (\w+:\w+:\w+\.\w+):\s+(\w+):\s+(Slot\(...`<br>- Mismatched clock configuration between PCIe device and host: `pcieport (\w+:\w+:\w+\.\w+):\s+(\w+):\s+(curren...`<br>- RAS Correctable Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- RAS Uncorrectable Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- RAS Deferred Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- RAS Uncorrectable Error: `(\d+ new uncorrectable hardware errors detected...`<br>- RAS Correctable Error: `(\d+ new correctable hardware errors detected i...`<br>- RAS ECC Fatal Error: `(GPU detected ECC Fatal Error\.)`<br>- GPU Reset: `(Issuing Whole GPU reset\.)`<br>- RAS Corrected PCIe Error: `((?:\[Hardware Error\]:\s+)?event severity: cor...`<br>- GPU Reset: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- GPU reset failed: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- ACA Error: `(Accelerator Check Architecture[^\n]*)(?:\n[^\n...`<br>- ACA Error: `(Accelerator Check Architecture[^\n]*)(?:\n[^\n...`<br>- MCE Corrected Error: `\[Hardware Error\]:[^\n]*MC\d+_STATUS\[[^\]]*\&#124;...`<br>- MCE Uncorrected Error: `\[Hardware Error\]:[^\n]*MC\d+_STATUS\[[^\]]*\&#124;...`<br>- Mode 2 Reset Failed: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)? (...`<br>- RAS Corrected Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`<br>- SGX Error: `x86/cpu: SGX disabled by BIOS`<br>- MMP Error: `Failed to load MMP firmware qat_4xxx_mmp.bin`<br>- GPU Throttled: `amdgpu \w{4}:\w{2}:\w{2}.\w: amdgpu: WARN: GPU ...`<br>- RAS Poison Consumed: `amdgpu[ 0-9a-fA-F:.]+:(?:\s*amdgpu:)?\s+(?:{\d+...`<br>- RAS Poison created: `amdgpu[ 0-9a-fA-F:.]+:(?:\s*amdgpu:)?\s+(?:{\d+...`<br>- Bad page threshold exceeded: `(amdgpu: Saved bad pages (\d+) reaches threshol...`<br>- RAS Hardware Error: `Hardware error from APEI Generic Hardware Error...`<br>- Error Address: `Error Address.*(?:\s.*)`<br>- RAS EDR Event: `EDR: EDR event received`<br>- DPC Event: `DPC: .*`<br>- LNet: ko2iblnd has no matching interfaces: `(?:\[[^\]]+\]\s*)?LNetError:.*ko2iblnd:\s*No ma...`<br>- LNet: Error starting up LNI: `(?:\[[^\]]+\]\s*)?LNetError:\s*.*Error\s*-?\d+\...`<br>- Lustre: network initialisation failed: `LustreError:.*ptlrpc_init_portals\(\).*network ...`<br>**Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for analysis (ISO format). Only events on or after this time are analyzed.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for analysis (ISO format). Only events before this time are analyzed.<br>- `check_unknown_dmesg_errors`: Optional[bool] — If True, treat unknown/unmatched dmesg error lines as failures.<br>- `exclude_category`: Optional[set[str]] — Set of error categories to exclude from analysis.<br>- `interval_to_collapse_event`: int — Seconds within which repeated events are collapsed into one (for rate limiting).<br>- `num_timestamps`: int — Number of timestamps to include per event in output.<br>- `error_regex`: Union[list[nodescraper.base.regexanalyzer.ErrorRegex], list[dict], NoneType] — Custom error regex patterns; each item can be ErrorRegex or dict with category/pattern.<br>- `priority_override_rules`: Optional[list[dict]] — Rules to override the priority of matched ErrorRegex objects. Each rule is a dict where all keys except 'new_priority...<br>- `mce_threshold`: Optional[int] — When set, raise ERROR if correctable MCE/RAS error count for any component (CPU, GPU BDF/block, etc.) reaches or exce...<br>- `ignore_match_rules`: Optional[list[dict[str, object]]] — Rules that skip regex matches during analysis. Each rule may use line_regex, match_regex, message, and/or mce_banks.... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `collect_rotated_logs`: bool — If True, also collect rotated dmesg log files from /var/log/dmesg\*.<br>- `skip_sudo`: bool — If True, do not use sudo when running dmesg or listing log files.<br>- `log_dmesg_data`: bool — If True, log the collected dmesg output in artifacts. | [DmesgData](#DmesgData-Model) | [DmesgCollector](#Collector-Class-DmesgCollector) | [DmesgAnalyzer](#Data-Analyzer-Class-DmesgAnalyzer) |
 | FabricsPlugin | lspci &#124; grep -i cassini<br>lsmod &#124; grep cxi<br>cxi_stat<br>ibstat<br>ibv_devinfo<br>ls -l /sys/class/infiniband/\*/device/net<br>fi_info -p cxi<br>mst start<br>mst status -v<br>ip link show<br>ofed_info -s | - | - | [FabricsDataModel](#FabricsDataModel-Model) | [FabricsCollector](#Collector-Class-FabricsCollector) | - |
-| JournalPlugin | journalctl --no-pager --system --output=short-iso<br>journalctl --no-pager --system --output=json | **Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for analysis (ISO format). Only events on or after this time are analyzed.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for analysis (ISO format). Only events before this time are analyzed.<br>- `check_priority`: Optional[int] — Check against journal log priority (0=emergency..7=debug). If an entry has priority <= check_priority, an ERROR event...<br>- `group`: bool — If True, group entries that have the same priority and message. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `boot`: Optional[int] — Optional boot ID to limit journal collection to a specific boot. | [JournalData](#JournalData-Model) | [JournalCollector](#Collector-Class-JournalCollector) | [JournalAnalyzer](#Data-Analyzer-Class-JournalAnalyzer) |
+| JournalPlugin | journalctl --no-pager --system --output=short-iso<br>journalctl --no-pager --system --output=json | **Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for analysis (ISO format). Only events on or after this time are analyzed.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for analysis (ISO format). Only events before this time are analyzed.<br>- `check_priority`: Optional[int] — Check against journal log priority (0=emergency..7=debug). If an entry has priority <= check_priority, an ERROR event...<br>- `group`: bool — If True, group entries that have the same priority and message. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `boot`: Optional[list[int]] — journalctl -b offsets to collect. One integer or a list of integers. 0 is the current boot and -1 is the previous boo... | [JournalData](#JournalData-Model) | [JournalCollector](#Collector-Class-JournalCollector) | [JournalAnalyzer](#Data-Analyzer-Class-JournalAnalyzer) |
 | KernelPlugin | sh -c 'uname -a'<br>sh -c 'cat /proc/sys/kernel/numa_balancing'<br>wmic os get Version /Value | **Analyzer Args:**<br>- `exp_kernel`: Union[str, list] — Expected kernel version string(s) to match (e.g. from uname -a).<br>- `exp_numa`: Optional[int] — Expected value for kernel.numa_balancing (e.g. 0 or 1).<br>- `regex_match`: bool — If True, match exp_kernel as regex; otherwise exact match. | - | [KernelDataModel](#KernelDataModel-Model) | [KernelCollector](#Collector-Class-KernelCollector) | [KernelAnalyzer](#Data-Analyzer-Class-KernelAnalyzer) |
 | KernelModulePlugin | cat /proc/modules<br>modinfo amdgpu<br>wmic os get Version /Value | **Analyzer Args:**<br>- `kernel_modules`: dict[str, dict] — Expected kernel module name -> {version, etc.}. Analyzer checks collected modules match.<br>- `regex_filter`: list[str] — List of regex patterns to filter which collected modules are checked (default: amd). | - | [KernelModuleDataModel](#KernelModuleDataModel-Model) | [KernelModuleCollector](#Collector-Class-KernelModuleCollector) | [KernelModuleAnalyzer](#Data-Analyzer-Class-KernelModuleAnalyzer) |
-| MemoryPlugin | free -b<br>lsmem<br>numactl -H<br>wmic OS get FreePhysicalMemory /Value; wmic ComputerSystem get TotalPhysicalMemory /Value | **Analyzer Args:**<br>- `ratio`: float — Required free-memory ratio (0-1). Analysis fails if free/total < ratio.<br>- `memory_threshold`: str — Minimum free memory required (e.g. '30Gi', '1T'). Used when ratio is not sufficient. | - | [MemoryDataModel](#MemoryDataModel-Model) | [MemoryCollector](#Collector-Class-MemoryCollector) | [MemoryAnalyzer](#Data-Analyzer-Class-MemoryAnalyzer) |
-| NetworkPlugin | ip addr show<br>curl<br>ethtool -i {interface}<br>ethtool -S {interface}<br>ethtool {interface}<br>lldpcli show neighbor<br>lldpctl<br>ip neighbor show<br>ping<br>ip route show<br>ip rule show<br>wget | - | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `url`: Optional[str] — Optional URL to probe for network connectivity (used with netprobe).<br>- `netprobe`: Optional[Literal['ping', 'wget', 'curl']] — Tool to use for network connectivity probe: ping, wget, or curl.<br>- `exclusion_regex`: Optional[list[str]] — Regex patterns matched (search) against netdev/interface names; any match is skipped (ethtool not run against it). | [NetworkDataModel](#NetworkDataModel-Model) | [NetworkCollector](#Collector-Class-NetworkCollector) | [NetworkAnalyzer](#Data-Analyzer-Class-NetworkAnalyzer) |
-| NicPlugin | bcmcli_config query AN_PROTOCOL -d {device_id}<br>bcmcli_debug dscdump --lane 0 -d {device_id}<br>bcmcli_fwmanager show certificate -d {device_id}<br>bcmcli_fwmanager show fwpackage -d {device_id}<br>bcmcli_show version<br>bcmcli_show device_list<br>bcmcli_show health -d {device_id}<br>bcmcli_link show -d {device_id}<br>bcmcli_livepatch show -d {device_id}<br>bcmcli_debug loopback -d {device_id}<br>bcmcli_config msixmv query --pf all -d {device_id}<br>bcmcli_config show_confs -d {device_id}<br>bcmcli_nvm show -d {device_id}<br>bcmcli_debug pcie counters -d {device_id}<br>bcmcli_config query pcie_relaxed_ordering -d {device_id}<br>bcmcli_show pci -d {device_id}<br>bcmcli_config query performance_profile -d {device_id}<br>bcmcli_qos show qos -d {device_id}<br>bcmcli_qos show hw-maps -d {device_id}<br>bcmcli_qos show rx-port-ratelimit -d {device_id}<br>bcmcli_qos show tx-ep-ratelimit --port 0 -d {device_id}<br>bcmcli_qos show ingress --cosq -d {device_id}<br>bcmcli_qos show egress --cosq -d {device_id}<br>bcmcli_show status -d {device_id}<br>bcmcli_show temperature -d {device_id}<br>bcmcli_show phy -d {device_id}<br>bcmcli_show resource_counts -d {device_id}<br>bcmcli_hwdbg dump_tx_counters -d {device_id}<br>bcmcli_hwdbg dump_rx_counters -d {device_id}<br>bcmcli_debug verify -d {device_id}<br>bcmcli_debug serdes_tx --get --modtype NRZ --lane 0 -d {device_id}<br>bcmcli_tunnel show rss -d {device_id}<br>bcmcli_tunnel show vxlan --type ipv4 -d {device_id}<br>bcmcli_tunnel show vxlan --type ipv6 -d {device_id}<br>bcmcli_timesync show dll -d {device_id}<br>bcmcli_timesync show duty-cycle -d {device_id}<br>bcmcli_timesync show ts-pin -d {device_id}<br>bcmcli_dump snap_dump -d {device_id}<br>bcmcli_config query support_rdma -d {device_id}<br>bcmcli_timesync show ptp -d {device_id}<br>bcmcli_timesync show synce -d {device_id}<br>bcmcli_timesync show tsio -d {device_id}<br>niccli --dev {device_num} cable --module_info --show<br>niccli --dev {device_num} counters --pcie<br>niccli devid<br>niccli --listdev<br>niccli --list<br>niccli --list_devices<br>niccli --dev {device_num} fw --livepatch --show<br>niccli --dev {device_num} linkdiag --dscdump --lane 0<br>niccli --dev {device_num} linkdiag --loopback --show<br>niccli --dev {device_num} linkdiag --txfir --show --modulation_type NRZ --lane 0<br>niccli --dev {device_num} link --counters --show<br>niccli --dev {device_num} link --status<br>niccli --dev {device_num} msix --max_vectors --show --pf 0<br>niccli --dev {device_num} nvm --listoptions<br>niccli --dev {device_num} nvm --list<br>niccli --dev {device_num} nvm --verify<br>niccli --dev {device_num} nvm --view<br>niccli -dev {device_num} nvm -getoption pcie_relaxed_ordering<br>niccli --dev {device_num} nvm --getoption pcie_relaxed_ordering<br>niccli -dev {device_num} nvm -getoption performance_profile<br>niccli --dev {device_num} nvm --getoption performance_profile<br>niccli -dev {device_num} nvm -getoption support_rdma -scope 0<br>niccli -dev {device_num} getqos<br>niccli --dev {device_num} nvm --getoption support_rdma --scope 0<br>niccli --dev {device_num} qos --ets --show<br>niccli --dev {device_num} show --all<br>niccli --dev {device_num} show --health<br>niccli --dev {device_num} show --certificate<br>niccli --dev {device_num} show --pkg_ver<br>niccli --dev {device_num} qos --egress --cosq --show<br>niccli --dev {device_num} qos --ingress --cosq --show<br>niccli --dev {device_num} qos --rx_rate_limit --show<br>niccli --dev {device_num} qos --listmap --pri2cos<br>niccli --dev {device_num} timesync --ptp --show<br>niccli --dev {device_num} timesync --tsio --show<br>niccli --dev {device_num} tunnel --cfg --rss --show<br>niccli --dev {device_num} tunnel --cfg --vxlan --type ipv4 --show<br>niccli --dev {device_num} resmgmt --all --profile --show<br>niccli --dev {device_num} qos --dscp2prio<br>niccli --dev {device_num} qos --tx_ep_rate_limit --port 0 --show<br>niccli --dev {device_num} show --device_info<br>niccli --dev {device_num} show --device_pci_ids<br>niccli --dev {device_num} show<br>niccli --dev {device_num} timesync --synce --show<br>niccli verify<br>niccli --version<br>nicctl show card<br>nicctl --version<br>nicctl show card flash partition --json<br>nicctl show card interrupts --json<br>nicctl show card logs --non-persistent<br>nicctl show card logs --boot-fault<br>nicctl show card logs --persistent<br>nicctl show card profile --json<br>nicctl show card time --json<br>nicctl show card statistics packet-buffer summary --json<br>nicctl show lif statistics --json<br>nicctl show lif internal queue-to-ud-pinning<br>nicctl show pipeline internal anomalies<br>nicctl show pipeline internal rsq-ring<br>nicctl show pipeline internal statistics memory<br>nicctl show port fsm<br>nicctl show port transceiver --json<br>nicctl show port statistics --json<br>nicctl show port internal mac<br>nicctl show qos headroom --json<br>nicctl show rdma queue --json<br>nicctl show rdma queue-pair --detail --json<br>nicctl show version firmware<br>nicctl show dcqcn<br>nicctl show environment<br>nicctl show lif<br>nicctl show pcie ats<br>nicctl show port<br>nicctl show qos<br>nicctl show rdma statistics<br>nicctl show version host-software<br>nicctl show dcqcn --card {card_id} --json<br>nicctl show card hardware-config --card {card_id} | **Analyzer Args:**<br>- `expected_values`: Optional[Dict[str, Dict[str, Any]]] — Per-command expected checks keyed by canonical key (see command_to_canonical_key).<br>- `performance_profile_expected`: str — Expected Broadcom performance_profile value (case-insensitive). Default RoCE.<br>- `support_rdma_disabled_values`: List[str] — Values that indicate RDMA is not supported (case-insensitive).<br>- `pcie_relaxed_ordering_expected`: str — Expected Broadcom pcie_relaxed_ordering value (e.g. 'Relaxed ordering = enabled'); checked case-insensitively. Defaul...<br>- `expected_qos_prio_map`: Optional[Dict[Any, Any]] — Expected priority-to-TC map (e.g. {0: 0, 1: 1}; keys may be int or str in config). Checked per device when set.<br>- `expected_qos_pfc_enabled`: Optional[int] — Expected PFC enabled value (0/1 or bitmask). Checked per device when set.<br>- `expected_qos_tsa_map`: Optional[Dict[Any, Any]] — Expected TSA map for ETS (e.g. {0: 'ets', 1: 'strict'}; keys may be int or str in config). Checked per device when set.<br>- `expected_qos_tc_bandwidth`: Optional[List[int]] — Expected TC bandwidth percentages. Checked per device when set.<br>- `require_qos_consistent_across_adapters`: bool — When True and no expected_qos_\* are set, require all adapters to have the same prio_map, pfc_enabled, and tsa_map.<br>- `nicctl_log_error_regex`: Optional[List[Dict[str, Any]]] — Optional list of error patterns for nicctl show card logs. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `commands`: Optional[List[str]] — Optional list of niccli/nicctl/bcmcli commands to run. When None, default command set is used.<br>- `use_sudo_niccli`: bool — If True, run niccli commands with sudo when required.<br>- `use_sudo_nicctl`: bool — If True, run nicctl commands with sudo when required.<br>- `use_sudo_bcmcli`: bool — If True, run bcmcli commands with sudo when required.<br>- `broadcom_cli_override`: Optional[str] — Force 'niccli' or 'bcmcli' instead of auto-detecting which Broadcom CLI is present. | [NicDataModel](#NicDataModel-Model) | [NicCollector](#Collector-Class-NicCollector) | [NicAnalyzer](#Data-Analyzer-Class-NicAnalyzer) |
-| NvmePlugin | nvme smart-log {dev}<br>nvme error-log {dev} --log-entries=256<br>nvme id-ctrl {dev}<br>nvme id-ns {dev}{ns}<br>nvme fw-log {dev}<br>nvme self-test-log {dev}<br>nvme get-log {dev} --log-id=6 --log-len=512<br>nvme telemetry-log {dev} --output-file={dev}_{f_name}<br>nvme list -o json | - | - | [NvmeDataModel](#NvmeDataModel-Model) | [NvmeCollector](#Collector-Class-NvmeCollector) | - |
-| OsPlugin | sh -c '( lsb_release -ds &#124;&#124; (cat /etc/\*release &#124; grep PRETTY_NAME) &#124;&#124; uname -om ) 2>/dev/null &#124; head -n1'<br>cat /etc/\*release &#124; grep VERSION_ID<br>wmic os get Version /value<br>wmic os get Caption /Value | **Analyzer Args:**<br>- `exp_os`: Union[str, list] — Expected OS name/version string(s) to match (e.g. from lsb_release or /etc/os-release).<br>- `exact_match`: bool — If True, require exact match for exp_os; otherwise substring match. | - | [OsDataModel](#OsDataModel-Model) | [OsCollector](#Collector-Class-OsCollector) | [OsAnalyzer](#Data-Analyzer-Class-OsAnalyzer) |
+| MemoryPlugin | free -b<br>lsmem<br>numactl -H<br>wmic OS get FreePhysicalMemory /Value; wmic ComputerSystem get TotalPhysicalMemory /Value | **Analyzer Args:**<br>- `minimum_system_memory_gib`: Optional[float] — Minimum installed system memory in GiB. Compared to MemTotal. Passes when reported memory is at least 98 percent of t...<br>- `minimum_free_memory_percent`: Optional[float] — Minimum available system memory percentage required.<br>- `ratio`: float — Required free-memory ratio (0-1). Analysis fails if free/total < ratio.<br>- `memory_threshold`: str — Minimum free memory required (e.g. '30Gi', '1T'). Used when ratio is not sufficient. | - | [MemoryDataModel](#MemoryDataModel-Model) | [MemoryCollector](#Collector-Class-MemoryCollector) | [MemoryAnalyzer](#Data-Analyzer-Class-MemoryAnalyzer) |
+| NetworkPlugin | ip addr show<br>curl<br>ethtool -g {interface}<br>ethtool -i {interface}<br>ethtool -m {interface}<br>ethtool -S {interface}<br>ethtool {interface}<br>ip link show<br>lldpcli show neighbor<br>lldpctl<br>ip neighbor show<br>ping<br>ip route show<br>ip rule show<br>wget | **Analyzer Args:**<br>- `expected_nic_firmware`: Optional[str] — Exact firmware version expected from each collected NIC. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `url`: Optional[str] — Optional URL to probe for network connectivity (used with netprobe).<br>- `netprobe`: Optional[Literal['ping', 'wget', 'curl']] — Tool to use for network connectivity probe: ping, wget, or curl.<br>- `exclusion_regex`: Optional[list[str]] — Regex patterns matched (search) against netdev/interface names; any match is skipped (ethtool not run against it). | [NetworkDataModel](#NetworkDataModel-Model) | [NetworkCollector](#Collector-Class-NetworkCollector) | [NetworkAnalyzer](#Data-Analyzer-Class-NetworkAnalyzer) |
+| NicPlugin | bcmcli_config query AN_PROTOCOL -d {device_id}<br>bcmcli_debug dscdump --lane 0 -d {device_id}<br>bcmcli_fwmanager show certificate -d {device_id}<br>bcmcli_fwmanager show fwpackage -d {device_id}<br>bcmcli_show version<br>bcmcli_show device_list<br>bcmcli_show health -d {device_id}<br>bcmcli_link show -d {device_id}<br>bcmcli_livepatch show -d {device_id}<br>bcmcli_debug loopback -d {device_id}<br>bcmcli_config msixmv query --pf all -d {device_id}<br>bcmcli_config show_confs -d {device_id}<br>bcmcli_nvm show -d {device_id}<br>bcmcli_debug pcie counters -d {device_id}<br>bcmcli_config query pcie_relaxed_ordering -d {device_id}<br>bcmcli_show pci -d {device_id}<br>bcmcli_config query performance_profile -d {device_id}<br>bcmcli_qos show qos -d {device_id}<br>bcmcli_qos show hw-maps -d {device_id}<br>bcmcli_qos show rx-port-ratelimit -d {device_id}<br>bcmcli_qos show tx-ep-ratelimit --port 0 -d {device_id}<br>bcmcli_qos show ingress --cosq -d {device_id}<br>bcmcli_qos show egress --cosq -d {device_id}<br>bcmcli_show status -d {device_id}<br>bcmcli_show temperature -d {device_id}<br>bcmcli_show phy -d {device_id}<br>bcmcli_show resource_counts -d {device_id}<br>bcmcli_hwdbg dump_tx_counters -d {device_id}<br>bcmcli_hwdbg dump_rx_counters -d {device_id}<br>bcmcli_debug verify -d {device_id}<br>bcmcli_debug serdes_tx --get --modtype NRZ --lane 0 -d {device_id}<br>bcmcli_tunnel show rss -d {device_id}<br>bcmcli_tunnel show vxlan --type ipv4 -d {device_id}<br>bcmcli_tunnel show vxlan --type ipv6 -d {device_id}<br>bcmcli_timesync show dll -d {device_id}<br>bcmcli_timesync show duty-cycle -d {device_id}<br>bcmcli_timesync show ts-pin -d {device_id}<br>bcmcli_dump snap_dump -d {device_id}<br>bcmcli_config query support_rdma -d {device_id}<br>bcmcli_timesync show ptp -d {device_id}<br>bcmcli_timesync show synce -d {device_id}<br>bcmcli_timesync show tsio -d {device_id}<br>niccli --dev {device_num} cable --module_info --show<br>niccli --dev {device_num} counters --pcie<br>niccli devid<br>niccli --listdev<br>niccli --list<br>niccli --list_devices<br>niccli --dev {device_num} fw --livepatch --show<br>niccli --dev {device_num} linkdiag --dscdump --lane 0<br>niccli --dev {device_num} linkdiag --loopback --show<br>niccli --dev {device_num} linkdiag --txfir --show --modulation_type NRZ --lane 0<br>niccli --dev {device_num} link --counters --show<br>niccli --dev {device_num} link --status<br>niccli --dev {device_num} msix --max_vectors --show --pf 0<br>niccli --dev {device_num} nvm --listoptions<br>niccli --dev {device_num} nvm --list<br>niccli --dev {device_num} nvm --verify<br>niccli --dev {device_num} nvm --view<br>niccli -dev {device_num} nvm -getoption pcie_relaxed_ordering<br>niccli --dev {device_num} nvm --getoption pcie_relaxed_ordering<br>niccli -dev {device_num} nvm -getoption performance_profile<br>niccli --dev {device_num} nvm --getoption performance_profile<br>niccli -dev {device_num} nvm -getoption support_rdma -scope 0<br>niccli -dev {device_num} getqos<br>niccli --dev {device_num} nvm --getoption support_rdma --scope 0<br>niccli --dev {device_num} qos --ets --show<br>niccli --dev {device_num} show --all<br>niccli --dev {device_num} show --health<br>niccli --dev {device_num} show --certificate<br>niccli --dev {device_num} show --pkg_ver<br>niccli --dev {device_num} qos --egress --cosq --show<br>niccli --dev {device_num} qos --ingress --cosq --show<br>niccli --dev {device_num} qos --rx_rate_limit --show<br>niccli --dev {device_num} qos --listmap --pri2cos<br>niccli --dev {device_num} timesync --ptp --show<br>niccli --dev {device_num} timesync --tsio --show<br>niccli --dev {device_num} tunnel --cfg --rss --show<br>niccli --dev {device_num} tunnel --cfg --vxlan --type ipv4 --show<br>niccli --dev {device_num} resmgmt --all --profile --show<br>niccli --dev {device_num} qos --dscp2prio<br>niccli --dev {device_num} qos --tx_ep_rate_limit --port 0 --show<br>niccli --dev {device_num} show --device_info<br>niccli --dev {device_num} show --device_pci_ids<br>niccli --dev {device_num} show<br>niccli --dev {device_num} timesync --synce --show<br>niccli verify<br>niccli --version<br>nicctl show card<br>nicctl --version<br>nicctl show card flash partition --json<br>nicctl show card interrupts --json<br>nicctl show card logs --non-persistent<br>nicctl show card logs --boot-fault<br>nicctl show card logs --persistent<br>nicctl show card profile --json<br>nicctl show card time --json<br>nicctl show card statistics packet-buffer summary --json<br>nicctl show lif statistics --json<br>nicctl show lif internal queue-to-ud-pinning<br>nicctl show pipeline internal anomalies<br>nicctl show pipeline internal rsq-ring<br>nicctl show pipeline internal statistics memory<br>nicctl show port fsm<br>nicctl show port transceiver --json<br>nicctl show port statistics --json<br>nicctl show port internal mac<br>nicctl show qos headroom --json<br>nicctl show rdma queue --json<br>nicctl show rdma queue-pair --detail --json<br>nicctl show version firmware<br>nicctl show dcqcn<br>nicctl show environment<br>nicctl show lif<br>nicctl show pcie ats<br>nicctl show port<br>nicctl show qos<br>nicctl show rdma statistics<br>nicctl show version host-software<br>nicctl show dcqcn --card {card_id} --json<br>nicctl show card hardware-config --card {card_id} | **Analyzer Args:**<br>- `expected_nic_firmware`: Optional[str] — Exact firmware version expected from each collected NIC.<br>- `expected_values`: Optional[Dict[str, Dict[str, Any]]] — Per-command expected checks keyed by canonical key (see command_to_canonical_key).<br>- `performance_profile_expected`: str — Expected Broadcom performance_profile value (case-insensitive). Default RoCE.<br>- `support_rdma_disabled_values`: List[str] — Values that indicate RDMA is not supported (case-insensitive).<br>- `pcie_relaxed_ordering_expected`: str — Expected Broadcom pcie_relaxed_ordering value (e.g. 'Relaxed ordering = enabled'); checked case-insensitively. Defaul...<br>- `expected_qos_prio_map`: Optional[Dict[Any, Any]] — Expected priority-to-TC map (e.g. {0: 0, 1: 1}; keys may be int or str in config). Checked per device when set.<br>- `expected_qos_pfc_enabled`: Optional[int] — Expected PFC enabled value (0/1 or bitmask). Checked per device when set.<br>- `expected_qos_tsa_map`: Optional[Dict[Any, Any]] — Expected TSA map for ETS (e.g. {0: 'ets', 1: 'strict'}; keys may be int or str in config). Checked per device when set.<br>- `expected_qos_tc_bandwidth`: Optional[List[int]] — Expected TC bandwidth percentages. Checked per device when set.<br>- `require_qos_consistent_across_adapters`: bool — When True and no expected_qos_\* are set, require all adapters to have the same prio_map, pfc_enabled, and tsa_map.<br>- `nicctl_log_error_regex`: Optional[List[Dict[str, Any]]] — Optional list of error patterns for nicctl show card logs. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `commands`: Optional[List[str]] — Optional list of niccli/nicctl/bcmcli commands to run. When None, default command set is used.<br>- `use_sudo_niccli`: bool — If True, run niccli commands with sudo when required.<br>- `use_sudo_nicctl`: bool — If True, run nicctl commands with sudo when required.<br>- `use_sudo_bcmcli`: bool — If True, run bcmcli commands with sudo when required.<br>- `broadcom_cli_override`: Optional[str] — Force 'niccli' or 'bcmcli' instead of auto-detecting which Broadcom CLI is present. | [NicDataModel](#NicDataModel-Model) | [NicCollector](#Collector-Class-NicCollector) | [NicAnalyzer](#Data-Analyzer-Class-NicAnalyzer) |
+| NvmePlugin | nvme smart-log {dev}<br>nvme error-log {dev} --log-entries=256<br>nvme id-ctrl {dev}<br>nvme id-ns {dev}{ns}<br>nvme fw-log {dev}<br>nvme self-test-log {dev}<br>nvme get-log {dev} --log-id=6 --log-len=512<br>nvme telemetry-log {dev} --output-file={dev}_{f_name}<br>nvme list -o json | **Analyzer Args:**<br>- `maximum_smart_error_count`: Optional[int] — Maximum allowed NVMe SMART media error count per device. | - | [NvmeDataModel](#NvmeDataModel-Model) | [NvmeCollector](#Collector-Class-NvmeCollector) | [NvmeAnalyzer](#Data-Analyzer-Class-NvmeAnalyzer) |
+| OsPlugin | sh -c '( lsb_release -ds &#124;&#124; (cat /etc/\*release &#124; grep PRETTY_NAME) &#124;&#124; uname -om ) 2>/dev/null &#124; head -n1'<br>grep -c ^processor /proc/cpuinfo<br>vmware -v<br>cat /proc/loadavg<br>cat /etc/\*release &#124; grep VERSION_ID<br>esxcli system version get<br>wmic os get Version /value<br>wmic os get Caption /Value | **Analyzer Args:**<br>- `maximum_load_per_cpu_core`: Optional[float] — Maximum allowed 1-minute load average per CPU core.<br>- `exp_os`: Union[str, list] — Expected OS name/version string(s) to match (e.g. from lsb_release or /etc/os-release).<br>- `exact_match`: bool — If True, require exact match for exp_os; otherwise substring match. | - | [OsDataModel](#OsDataModel-Model) | [OsCollector](#Collector-Class-OsCollector) | [OsAnalyzer](#Data-Analyzer-Class-OsAnalyzer) |
 | PackagePlugin | dnf list --installed<br>dpkg-query -W<br>pacman -Q<br>cat /etc/\*release<br>wmic product get name,version | **Analyzer Args:**<br>- `exp_package_ver`: Dict[str, Optional[str]] — Map package name -> expected version (None = any version). Checked against installed packages.<br>- `regex_match`: bool — If True, match package versions with regex; otherwise exact or prefix match.<br>- `rocm_regex`: Optional[str] — Optional regex to identify ROCm package version (used when enable_rocm_regex is True).<br>- `enable_rocm_regex`: bool — If True, use rocm_regex (or default pattern) to extract ROCm version for checks. | - | [PackageDataModel](#PackageDataModel-Model) | [PackageCollector](#Collector-Class-PackageCollector) | [PackageAnalyzer](#Data-Analyzer-Class-PackageAnalyzer) |
-| PciePlugin | lspci -d {vendor_id}: -nn<br>lspci -x<br>lspci -xxxx<br>lspci -PP<br>lspci -PP -d {vendor_id}:{dev_id}<br>lspci -PP -D -d {vendor_id}:{dev_id}<br>lspci -PP -D<br>lspci -vvv<br>lspci -vvvt | **Analyzer Args:**<br>- `exp_speed`: int — Expected PCIe link speed (generation 1–5).<br>- `exp_width`: int — Expected PCIe link width in lanes (1–16).<br>- `exp_sriov_count`: int — Expected SR-IOV virtual function count.<br>- `exp_gpu_count_override`: Optional[int] — Override expected GPU count for validation.<br>- `exp_max_payload_size`: Union[Dict[int, int], int, NoneType] — Expected max payload size: int for all devices, or dict keyed by device ID.<br>- `exp_max_rd_req_size`: Union[Dict[int, int], int, NoneType] — Expected max read request size: int for all devices, or dict keyed by device ID.<br>- `exp_ten_bit_tag_req_en`: Union[Dict[int, int], int, NoneType] — Expected 10-bit tag request enable: int for all devices, or dict keyed by device ID. | - | [PcieDataModel](#PcieDataModel-Model) | [PcieCollector](#Collector-Class-PcieCollector) | [PcieAnalyzer](#Data-Analyzer-Class-PcieAnalyzer) |
-| ProcessPlugin | top -b -n 1<br>rocm-smi --showpids<br>top -b -n 1 -o %CPU  | **Analyzer Args:**<br>- `max_kfd_processes`: int — Maximum allowed number of KFD (Kernel Fusion Driver) processes; 0 disables the check.<br>- `max_cpu_usage`: float — Maximum allowed CPU usage (percent) for process checks. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `top_n_process`: int — Number of top processes by CPU usage to collect (e.g. for top -b -n 1 -o %%CPU). | [ProcessDataModel](#ProcessDataModel-Model) | [ProcessCollector](#Collector-Class-ProcessCollector) | [ProcessAnalyzer](#Data-Analyzer-Class-ProcessAnalyzer) |
-| RdmaPlugin | rdma link -j<br>rdma dev<br>rdma link<br>rdma statistic -j | **Analyzer Args:**<br>- `exclusion_regex`: Optional[list[str]] — Regex patterns matched against an interface netdev; matching interfaces are skipped. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output. | [RdmaDataModel](#RdmaDataModel-Model) | [RdmaCollector](#Collector-Class-RdmaCollector) | [RdmaAnalyzer](#Data-Analyzer-Class-RdmaAnalyzer) |
-| RegexSearchPlugin | No collector step: reads local text from the CLI --data path (file or directory).<br>Directory scans load each file's contents into RegexSearchData for analysis. | Runs RegexSearchAnalyzer: user-defined patterns via analysis_args.error_regex (same shape as Dmesg).<br>Emits regex match events with optional per-file source in the description when scanning directories.<br>**Analyzer Args:**<br>- `error_regex`: Optional[list[dict[str, Any]]] — Regex patterns to search for; each dict may include regex (str), message, event_category, event_priority (same as Dme...<br>- `interval_to_collapse_event`: int — Seconds within which repeated events are collapsed into one.<br>- `num_timestamps`: int — Number of timestamps to include per event in output. | - | [RegexSearchData](#RegexSearchData-Model) | - | [RegexSearchAnalyzer](#Data-Analyzer-Class-RegexSearchAnalyzer) |
+| PciePlugin | find -L /sys/bus/pci/devices -maxdepth 2 -name physfn<br>lspci -D -nn<br>lspci -d {vendor_id}: -nn<br>lspci -x<br>lspci -xxxx<br>lspci -PP<br>lspci -PP -d {vendor_id}:{dev_id}<br>lspci -PP -D -d {vendor_id}:{dev_id}<br>lspci -PP -D<br>lspci -vvv<br>lspci -vvvt<br>pcitool -t | **Analyzer Args:**<br>- `exp_speed`: int — Expected PCIe link speed (generation 1–6).<br>- `exp_width`: int — Expected PCIe link width in lanes (1–16).<br>- `exp_sriov_count`: int — Expected SR-IOV virtual function count.<br>- `exp_gpu_count_override`: Optional[int] — Override expected GPU count for validation.<br>- `exp_max_payload_size`: Union[Dict[int, int], int, NoneType] — Expected max payload size: int for all devices, or dict keyed by device ID.<br>- `exp_max_rd_req_size`: Union[Dict[int, int], int, NoneType] — Expected max read request size: int for all devices, or dict keyed by device ID.<br>- `exp_ten_bit_tag_req_en`: Union[Dict[int, int], int, NoneType] — Expected 10-bit tag request enable: int for all devices, or dict keyed by device ID.<br>- `analyze_other_devices`: bool — When True, also check the PCI Express devices in other_pcie_cfg_space for AER, status, lane and device errors.<br>- `exp_nic_count`: Optional[int] — Expected number of physical network controllers (NICs) bucketed from the collected PCI devices. Ports of a multi-port...<br>- `exp_nic_speed`: Optional[int] — Expected NIC PCIe link speed (generation 1-6). Only checked when set.<br>- `exp_nic_width`: Optional[int] — Expected NIC PCIe link width in lanes (1-16). Only checked when set. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `devid_ep`: Optional[int] — Expected GPU PF PCI device ID (int, e.g. 0x75a3) for ESXi BDF resolution.<br>- `devid_ep_vf`: Optional[int] — Expected GPU VF PCI device ID (int) for ESXi VF BDF resolution.<br>- `collect_all_devices`: bool — When True, collect config space for all other PCI devices into other_pcie_cfg_space (NICs, NVMe, etc.). Required for...<br>- `collect_extended_config`: bool — When True, read the 4096-byte PCIe config space with lspci -xxxx (needs sudo).<br>- `upstream_steps_to_collect`: Optional[int] — Number of upstream bridge hops to collect per endpoint. None = full path. | [PcieDataModel](#PcieDataModel-Model) | [PcieCollector](#Collector-Class-PcieCollector) | [PcieAnalyzer](#Data-Analyzer-Class-PcieAnalyzer) |
+| ProcessPlugin | for p in {pids}; do printf "%s:" "$p"; cat /proc/$p/comm 2>/dev/null &#124;&#124; true; printf "\n"; done<br>printf "__SAMPLER__:%s\n" "$$"; for f in /proc/[0-9]\*/stat; do [ -r "$f" ] &#124;&#124; continue; pid="${f#/proc/}"; pid="${pid%/stat}"; [ "$pid" = "$$" ] && continue; printf "%s&#124;" "$pid"; cat "$f" 2>/dev/null &#124;&#124; true; printf "\n"; done<br>cat /proc/stat | **Analyzer Args:**<br>- `max_cpu_usage`: float — Maximum allowed aggregate CPU execution percentage; idle and I/O-wait time are excluded. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `top_n_process`: int — Number of top processes by CPU usage to collect.<br>- `sample_interval_seconds`: float — Wall-clock interval between procfs CPU samples. | [ProcessDataModel](#ProcessDataModel-Model) | [ProcessCollector](#Collector-Class-ProcessCollector) | [ProcessAnalyzer](#Data-Analyzer-Class-ProcessAnalyzer) |
+| RdmaPlugin | rdma link -j<br>rdma dev<br>rdma link<br>rdma statistic -j | **Analyzer Args:**<br>- `expected_nic_firmware`: Optional[str] — Exact firmware version expected from each collected RDMA NIC.<br>- `exclusion_regex`: Optional[list[str]] — Regex patterns matched against an interface netdev; matching interfaces are skipped. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output. | [RdmaDataModel](#RdmaDataModel-Model) | [RdmaCollector](#Collector-Class-RdmaCollector) | [RdmaAnalyzer](#Data-Analyzer-Class-RdmaAnalyzer) |
+| RegexSearchPlugin | No collector step: reads local text from the CLI --data path (file or directory).<br>Directory scans load each file's contents into RegexSearchData for analysis. | Runs RegexSearchAnalyzer: user-defined patterns via analysis_args.error_regex (same shape as Dmesg).<br>Set requires_host_down on a pattern to search it only when host_alive is false.<br>check_garbled reports NUL or replacement-character text when host_alive is false.<br>Emits regex match events with optional per-file source in the description when scanning directories.<br>**Analyzer Args:**<br>- `error_regex`: Optional[list[dict[str, Any]]] — Regex patterns to search for; each dict may include regex (str), message, event_category, event_priority (same as Dme...<br>- `host_alive`: Optional[bool] — Host reachability. Patterns with requires_host_down and the garbled-text check run only when this is false.<br>- `check_garbled`: bool — When host_alive is false, report text that is mostly NUL or Unicode replacement characters. A match needs more garbag...<br>- `garbled_min_chars`: int — Minimum garbage-character count the garbled check must exceed.<br>- `garbled_min_ratio`: float — Minimum garbage-character ratio of the text the garbled check must exceed.<br>- `interval_to_collapse_event`: int — Seconds within which repeated events are collapsed into one.<br>- `num_timestamps`: int — Number of timestamps to include per event in output. | - | [RegexSearchData](#RegexSearchData-Model) | - | [RegexSearchAnalyzer](#Data-Analyzer-Class-RegexSearchAnalyzer) |
 | RocmPlugin | {rocm_path}/opencl/bin/\*/clinfo<br>env &#124; grep -Ei 'rocm&#124;hsa&#124;hip&#124;mpi&#124;openmp&#124;ucx&#124;miopen'<br>ls /sys/class/kfd/kfd/proc/<br>grep -i -E 'rocm' /etc/ld.so.conf.d/\*<br>{rocm_path}/bin/rocminfo<br>ls -v -d {rocm_path}\*<br>ls -v -d {rocm_path}-[3-7]\* &#124; tail -1<br>ldconfig -p &#124; grep -i -E 'rocm'<br>grep . -H -r -i {rocm_path}/.info/\* | **Analyzer Args:**<br>- `exp_rocm`: Union[str, list] — Expected ROCm version string(s) to match (e.g. from rocminfo).<br>- `exp_rocm_latest`: str — Expected 'latest' ROCm path or version string for versioned installs.<br>- `exp_rocm_sub_versions`: dict[str, Union[str, list]] — Map sub-version name (e.g. version_rocm) to expected string or list of allowed strings. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `rocm_path`: str — Base path to ROCm installation (e.g. /opt/rocm). Used for rocminfo, clinfo, and version discovery. | [RocmDataModel](#RocmDataModel-Model) | [RocmCollector](#Collector-Class-RocmCollector) | [RocmAnalyzer](#Data-Analyzer-Class-RocmAnalyzer) |
-| StoragePlugin | sh -c 'df -lH -B1 &#124; grep -v 'boot''<br>wmic LogicalDisk Where DriveType="3" Get DeviceId,Size,FreeSpace | **Analyzer Args:**<br>- `min_required_free_space_abs`: Optional[str] — Minimum required free space per mount (e.g. '10G', '1T').<br>- `min_required_free_space_prct`: Optional[int] — Minimum required free space as percentage of total (0–100).<br>- `ignore_devices`: Optional[list[str]] — Mount points or devices to exclude from free-space checks.<br>- `check_devices`: Optional[list[str]] — If non-empty, only these mount points or devices are checked.<br>- `regex_match`: bool — If True, match device/mount names with regex; otherwise exact match. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `skip_sudo`: bool — If True, do not use sudo when running df and related storage commands. | [StorageDataModel](#StorageDataModel-Model) | [StorageCollector](#Collector-Class-StorageCollector) | [StorageAnalyzer](#Data-Analyzer-Class-StorageAnalyzer) |
+| StoragePlugin | sh -c 'df -lH -B1 &#124; grep -v 'boot''<br>esxcli storage filesystem list<br>mount<br>wmic LogicalDisk Where DriveType="3" Get DeviceId,Size,FreeSpace | **LOOP_DEVICE_REGEX**: `^/dev/loop\d+$`<br>**Analyzer Args:**<br>- `min_required_free_space_abs`: Optional[str] — Minimum required free space per mount (e.g. '10G', '1T').<br>- `min_required_free_space_prct`: Optional[int] — Minimum required free space as percentage of total (0–100).<br>- `ignore_devices`: Optional[list[str]] — Mount points or devices to exclude from free-space checks.<br>- `check_devices`: Optional[list[str]] — If non-empty, only these mount points or devices are checked.<br>- `regex_match`: bool — If True, match device/mount names with regex; otherwise exact match.<br>- `skip_loop_devices`: bool — If True, skip /dev/loopN devices (read-only image mounts that always report 100 percent used) unless listed in check_... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `skip_sudo`: bool — If True, do not use sudo when running df and related storage commands. | [StorageDataModel](#StorageDataModel-Model) | [StorageCollector](#Collector-Class-StorageCollector) | [StorageAnalyzer](#Data-Analyzer-Class-StorageAnalyzer) |
 | ScaleOutAristaPlugin | show interfaces counters bins &#124; json &#124; no-more<br>show interfaces counters queue &#124; no-more<br>show interfaces counters queue drop-precedence &#124; no-more<br>show qos interfaces ecn counters queue &#124; json &#124; no-more<br>show interfaces counters errors &#124; json &#124; no-more<br>show interfaces phy &#124; no-more<br>show interfaces phy detail &#124; no-more<br>show interfaces counters ip &#124; json &#124; no-more<br>show ip interface &#124; no-more<br>show lldp &#124; no-more<br>show lldp neighbors &#124; json &#124; no-more<br>show interfaces counters &#124; json &#124; no-more<br>show interfaces flow-control &#124; json &#124; no-more<br>show interfaces counters queue detail &#124; no-more<br>show priority-flow-control counters &#124; json &#124; no-more<br>show priority-flow-control status &#124; no-more<br>show interfaces status &#124; json &#124; no-more<br>show qos interfaces &#124; no-more<br>show qos interfaces ecn &#124; no-more<br>show qos interfaces trust &#124; no-more<br>show qos maps &#124; no-more<br>show qos profile &#124; no-more<br>show qos profile summary &#124; no-more<br>show interfaces counters rates &#124; json &#124; no-more<br>show running-config &#124; no-more<br>show startup-config &#124; no-more<br>show system environment cooling &#124; json &#124; no-more<br>show platform trident mmu queue status &#124; no-more<br>show version &#124; json &#124; no-more | **Analyzer Args:**<br>- `analysis_ports`: Optional[List[str]] — Restrict per-port analysis to the given ports. Ports are S/P/[SP] where subport is optional (e.g. ['1/1', '1/31', '1/...<br>- `expected_port_bandwidth`: int — Expected interface bandwidth (bps) from show interfaces status (AristaPortStatus.bandwidth). Ports with a different b... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output. Re-runs successful... | [ScaleOutAristaDataModel](#ScaleOutAristaDataModel-Model) | [ScaleOutAristaCollector](#Collector-Class-ScaleOutAristaCollector) | [ScaleOutAristaAnalyzer](#Data-Analyzer-Class-ScaleOutAristaAnalyzer) |
 | ScaleOutDellPlugin | show alarm &#124; no-more<br>show buffer pool &#124; no-more<br>show buffer profile &#124; no-more<br>show clock &#124; no-more<br>show interface counters {port} &#124; no-more<br>show event details &#124; no-more<br>show interface fec status &#124; no-more<br>show interface counters &#124; no-more<br>show interface counters rate &#124; no-more<br>show interface Eth &#124; no-more<br>show interface phy counters &#124; no-more<br>show interface status &#124; no-more<br>show interface transceiver &#124; no-more<br>show interface transceiver dom &#124; no-more<br>show interface transceiver summary &#124; no-more<br>show ip arp &#124; no-more<br>show ip interfaces &#124; no-more<br>show ip route &#124; no-more<br>show lldp neighbor &#124; no-more<br>show lldp table &#124; no-more<br>show qos interface Ethall priority-flow-control statistics &#124; no-more<br>show priority-flow-control watchdog &#124; no-more<br>show qos interface Ethall queue all priority-flow-control watchdog-statistics &#124; no-more<br>show platform environment &#124; no-more<br>show platform firmware detail &#124; no-more<br>show platform syseeprom &#124; no-more<br>show qos interface Eth all &#124; no-more<br>show qos interface Eth all queue all &#124; no-more<br>show qos map dot1p-tc &#124; no-more<br>show qos map dscp-tc &#124; no-more<br>show qos map pfc-priority-pg &#124; no-more<br>show qos map pfc-priority-queue &#124; no-more<br>show qos map tc-dot1p &#124; no-more<br>show qos map tc-dscp &#124; no-more<br>show qos map tc-pg &#124; no-more<br>show qos map tc-queue &#124; no-more<br>show qos scheduler-policy &#124; no-more<br>show qos wred-policy &#124; no-more<br>show queue counters &#124; no-more<br>show queue persistent-watermark multicast &#124; no-more<br>show queue persistent-watermark unicast &#124; no-more<br>show queue watermark multicast &#124; no-more<br>show queue watermark unicast &#124; no-more<br>show running-configuration &#124; no-more<br>show version &#124; no-more | **Analyzer Args:**<br>- `analysis_ports`: Optional[List[str]] — Restrict per-port analysis to the given ports. Accepts optional Eth prefix (e.g. ['1/1', '1/31', '1/1/1'] or ['Eth1/1...<br>- `expected_port_speed`: int — Expected interface speed (Mbps) from show interface status (DellInterfaceStatus.speed). Ports with a different speed... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `collection_ports`: Optional[List[str]] — Restrict detail counter collection to these ports. Accepts the same tokens as analysis_ports (e.g. ['1/1', '1/1/2'] o... | [ScaleOutDellDataModel](#ScaleOutDellDataModel-Model) | [ScaleOutDellCollector](#Collector-Class-ScaleOutDellCollector) | [ScaleOutDellAnalyzer](#Data-Analyzer-Class-ScaleOutDellAnalyzer) |
-| SysSettingsPlugin | cat /sys/{}<br>ls -1 /sys/{}<br>ls -l /sys/{} | **Analyzer Args:**<br>- `checks`: Optional[list[nodescraper.plugins.inband.sys_settings.analyzer_args.SysfsCheck]] — List of sysfs checks (path, expected values or pattern, display name). | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `paths`: list[str] — Sysfs paths to read (cat). Paths with '\*' are collected with ls -l (e.g. class/net/\*/device).<br>- `directory_paths`: list[str] — Sysfs paths to list (ls -1); used for checks that match entry names by regex. | [SysSettingsDataModel](#SysSettingsDataModel-Model) | [SysSettingsCollector](#Collector-Class-SysSettingsCollector) | [SysSettingsAnalyzer](#Data-Analyzer-Class-SysSettingsAnalyzer) |
-| SysctlPlugin | sysctl -n | **Analyzer Args:**<br>- `exp_vm_swappiness`: Optional[int] — Expected vm.swappiness value.<br>- `exp_vm_numa_balancing`: Optional[int] — Expected vm.numa_balancing value.<br>- `exp_vm_oom_kill_allocating_task`: Optional[int] — Expected vm.oom_kill_allocating_task value.<br>- `exp_vm_compaction_proactiveness`: Optional[int] — Expected vm.compaction_proactiveness value.<br>- `exp_vm_compact_unevictable_allowed`: Optional[int] — Expected vm.compact_unevictable_allowed value.<br>- `exp_vm_extfrag_threshold`: Optional[int] — Expected vm.extfrag_threshold value.<br>- `exp_vm_zone_reclaim_mode`: Optional[int] — Expected vm.zone_reclaim_mode value.<br>- `exp_vm_dirty_background_ratio`: Optional[int] — Expected vm.dirty_background_ratio value.<br>- `exp_vm_dirty_ratio`: Optional[int] — Expected vm.dirty_ratio value.<br>- `exp_vm_dirty_writeback_centisecs`: Optional[int] — Expected vm.dirty_writeback_centisecs value.<br>- `exp_kernel_numa_balancing`: Optional[int] — Expected kernel.numa_balancing value. | - | [SysctlDataModel](#SysctlDataModel-Model) | [SysctlCollector](#Collector-Class-SysctlCollector) | [SysctlAnalyzer](#Data-Analyzer-Class-SysctlAnalyzer) |
+| ScaleUpSonicPlugin | show clock<br>show interface fec status<br>show interface counters<br>show interface status<br>show ip interfaces<br>show lldp neighbors<br>show lldp table<br>show platform summary<br>show platform firmware version<br>show platform syseeprom<br>show queue counters<br>show queue persistent-watermark multicast<br>show queue persistent-watermark unicast<br>show queue watermark multicast<br>show queue watermark unicast<br>show version | **Analyzer Args:**<br>- `analysis_ports`: Optional[List[str]] — Restrict per-port analysis to the given full port names (e.g. ['Ethernet1', 'Ethernet31']). When omitted, every port...<br>- `expected_port_speed`: str — Expected interface speed from show interface status | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output. | [ScaleUpSonicDataModel](#ScaleUpSonicDataModel-Model) | [ScaleUpSonicCollector](#Collector-Class-ScaleUpSonicCollector) | [ScaleUpSonicAnalyzer](#Data-Analyzer-Class-ScaleUpSonicAnalyzer) |
+| SysSettingsPlugin | cat /sys/{}<br>ls -1 /sys/{}<br>ls -l /sys/{} | **Analyzer Args:**<br>- `checks`: Optional[list[nodescraper.plugins.inband.sys_settings.analyzer_args.SysfsCheck]] — List of sysfs checks (path, expected values or pattern, display name). | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `paths`: list[str] — Sysfs paths to read (cat). Paths with '\*' are cat'd via bash (e.g. class/drm/card\*/device/vbios_version); if cat fail...<br>- `directory_paths`: list[str] — Sysfs paths to list (ls -1); used for checks that match entry names by regex. | [SysSettingsDataModel](#SysSettingsDataModel-Model) | [SysSettingsCollector](#Collector-Class-SysSettingsCollector) | [SysSettingsAnalyzer](#Data-Analyzer-Class-SysSettingsAnalyzer) |
+| SysctlPlugin | sysctl -n<br>sysctl -a | **Analyzer Args:**<br>- `exp_vm_swappiness`: Optional[int] — Expected vm.swappiness value.<br>- `exp_vm_numa_balancing`: Optional[int] — Expected vm.numa_balancing value.<br>- `exp_vm_oom_kill_allocating_task`: Optional[int] — Expected vm.oom_kill_allocating_task value.<br>- `exp_vm_compaction_proactiveness`: Optional[int] — Expected vm.compaction_proactiveness value.<br>- `exp_vm_compact_unevictable_allowed`: Optional[int] — Expected vm.compact_unevictable_allowed value.<br>- `exp_vm_extfrag_threshold`: Optional[int] — Expected vm.extfrag_threshold value.<br>- `exp_vm_zone_reclaim_mode`: Optional[int] — Expected vm.zone_reclaim_mode value.<br>- `exp_vm_dirty_background_ratio`: Optional[int] — Expected vm.dirty_background_ratio value.<br>- `exp_vm_dirty_ratio`: Optional[int] — Expected vm.dirty_ratio value.<br>- `exp_vm_dirty_writeback_centisecs`: Optional[int] — Expected vm.dirty_writeback_centisecs value.<br>- `exp_kernel_numa_balancing`: Optional[int] — Expected kernel.numa_balancing value. | - | [SysctlDataModel](#SysctlDataModel-Model) | [SysctlCollector](#Collector-Class-SysctlCollector) | [SysctlAnalyzer](#Data-Analyzer-Class-SysctlAnalyzer) |
 | SyslogPlugin | ls -1 /var/log/syslog\* 2>/dev/null &#124; grep -E '^/var/log/syslog(\.[0-9]+(\.gz)?)?$' &#124;&#124; true<br>ls -1 /var/log/messages\* 2>/dev/null &#124; grep -E '^/var/log/messages(\.[0-9]+(\.gz)?)?$' &#124;&#124; true | - | - | [SyslogData](#SyslogData-Model) | [SyslogCollector](#Collector-Class-SyslogCollector) | - |
 | UptimePlugin | uptime | - | - | [UptimeDataModel](#UptimeDataModel-Model) | [UptimeCollector](#Collector-Class-UptimeCollector) | - |
 
@@ -40,11 +42,22 @@
 | Plugin | Collection | Analyzer Args | Collection Args | DataModel | Collector | Analyzer |
 | --- | --- | --- | --- | --- | --- | --- |
 | OobGenericCollectionPlugin | Runs each command from collection_args.commands on the target (in-band host or BMC over OOB SSH).<br>Commands are user-configured; there are no fixed CMD_\* class fields. | **Analyzer Args:**<br>- `checks`: list[nodescraper.plugins.generic_collection.analyzer_args.CommandCheck] — Per-command validation rules keyed by collected command name. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `commands`: list[nodescraper.plugins.generic_collection.collector_args.CommandSpec] — Named commands to run. Each entry must include 'name' and 'command'. Prefer small textual stdout; see class docstring...<br>- `sudo`: bool — Default sudo setting for commands that do not specify sudo.<br>- `timeout`: int — Default per-command timeout in seconds.<br>- `include_stdout`: bool — Default: include each command's stdout in collected results for analysis. When false, stdout is omitted from stored r... | [GenericCollectionDataModel](#GenericCollectionDataModel-Model) | [GenericCollectionCollector](#Collector-Class-GenericCollectionCollector) | [GenericAnalyzer](#Data-Analyzer-Class-GenericAnalyzer) |
+| AmcRedfishDiagPlugin | SSH-proxy Redfish GET of Managers/Systems LogServices that advertise CollectDiagnosticData.<br>CollectDiagnosticData for each collection_args.collections entry (Manager dump and OEM AllLogs by default).<br>Optional binary archives under the plugin log path when log_path is set. | Summarizes collection success/failure per diagnostic type.<br>Extracts dmesg and journal files from AllLogs tarballs and scans for error patterns.<br>Reports kernel panics, BUG/Oops, amdgpu errors, APML errors, I2C failures, FATAL/ASSERT.<br>**Analyzer Args:**<br>- `scan_archives`: bool — Extract and scan tarball contents (dmesg, journal) for error patterns.<br>- `group`: bool — Group identical error messages and report counts. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `manager_ids`: list[str] — Manager member Ids to probe; empty walks the Managers collection.<br>- `system_ids`: list[str] — System member Ids to probe; empty walks the Systems collection.<br>- `collections`: list[nodescraper.plugins.ooband.amc_redfish_diag.collector_args.AmcDiagCollectionSpec] — CollectDiagnosticData jobs to run (Managers manager dump then Systems OEM AllLogs).<br>- `task_timeout_s`: int — Max seconds to wait for each CollectDiagnosticData task.<br>- `clear_logs_after_collection`: bool — If True, discover and POST LogService.ClearLog to all log stores under the configured Systems/Managers members after... | [RedfishOemDiagDataModel](#RedfishOemDiagDataModel-Model) | [AmcRedfishDiagCollector](#Collector-Class-AmcRedfishDiagCollector) | [AmcDiagAnalyzer](#Data-Analyzer-Class-AmcDiagAnalyzer) |
+| OobAmcArchivePlugin | SSH (BMC) shell: tar+gzip archives for each path in collection_args (see PathSpec entries).<br>Uses sudo on the BMC when collection_args paths require elevated access. | - | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `paths`: list[nodescraper.plugins.ooband.bmc_archive.collector_args.PathSpec] — Named BMC paths to archive with tar czf -. Configure in plugin config under plugins.OobBmcArchivePlugin.collection_ar...<br>- `sudo`: bool — Default sudo setting for paths that do not specify sudo.<br>- `timeout`: int — Default per-path tar timeout in seconds.<br>- `skip_if_missing`: bool — Skip paths that do not exist on the BMC instead of failing collection.<br>- `ignore_failed_read`: bool — When true, pass GNU tar's --ignore-failed-read when the remote tar supports it. | [BmcArchiveDataModel](#BmcArchiveDataModel-Model) | [BmcArchiveCollector](#Collector-Class-BmcArchiveCollector) | - |
 | OobBmcArchivePlugin | SSH (BMC) shell: tar+gzip archives for each path in collection_args (see PathSpec entries).<br>Uses sudo on the BMC when collection_args paths require elevated access. | - | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `paths`: list[nodescraper.plugins.ooband.bmc_archive.collector_args.PathSpec] — Named BMC paths to archive with tar czf -. Configure in plugin config under plugins.OobBmcArchivePlugin.collection_ar...<br>- `sudo`: bool — Default sudo setting for paths that do not specify sudo.<br>- `timeout`: int — Default per-path tar timeout in seconds.<br>- `skip_if_missing`: bool — Skip paths that do not exist on the BMC instead of failing collection.<br>- `ignore_failed_read`: bool — When true, pass GNU tar's --ignore-failed-read when the remote tar supports it. | [BmcArchiveDataModel](#BmcArchiveDataModel-Model) | [BmcArchiveCollector](#Collector-Class-BmcArchiveCollector) | - |
-| RedfishEndpointPlugin | Redfish GET: explicit paths from collection_args.uris (parallel when max_workers>1).<br>Optional paged GET following the Members collection OData nextLink field when follow_next_link is true.<br>Redfish GET tree: when discover_tree is true, walks from api_root using OData resource id links and Members navigation (depth and endpoint caps from collection_args). | For each entry in analysis_args.checks, reads JSON paths in collected responses and compares values to constraints (eq, min/max, anyOf, regex, etc.).<br>URI key `*` runs checks against every collected response body.<br>**Analyzer Args:**<br>- `checks`: dict[str, dict[str, Union[int, float, str, bool, dict[str, Any]]]] — Map: URI or `*` -> { property_path: constraint }. URI keys must match a key in the collected responses (exact match).... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `uris`: list[str] — Redfish URIs to GET. Ignored when discover_tree is True.<br>- `discover_tree`: bool — If True, discover endpoints from the BMC Redfish tree (service root and links) instead of using uris.<br>- `tree_max_depth`: int — When discover_tree is True: max traversal depth (1=service root only, 2=root + collections, 3=+ members).<br>- `tree_max_endpoints`: int — When discover_tree is True: max endpoints to discover (0=no limit).<br>- `max_workers`: int — Max concurrent GETs (1=sequential). Use >1 for async endpoint fetches.<br>- `follow_next_link`: bool — If True, follow Redfish Members collection OData nextLink pagination for each URI and merge all pages into a single r...<br>- `max_pages`: int — When follow_next_link is True: safety cap on the number of pages to follow per URI (default 200). | [RedfishEndpointDataModel](#RedfishEndpointDataModel-Model) | [RedfishEndpointCollector](#Collector-Class-RedfishEndpointCollector) | [RedfishEndpointAnalyzer](#Data-Analyzer-Class-RedfishEndpointAnalyzer) |
-| RedfishOemDiagPlugin | Redfish LogService.CollectDiagnosticData for each entry in collection_args.oem_diagnostic_types (collection_args.log_service_path selects the LogService).<br>Optional binary archives under the plugin log path when log_path is set. | Summarizes success/failure per OEM diagnostic type from collected results.<br>When analysis_args.require_all_success is true, fails the run if any type failed collection.<br>**Analyzer Args:**<br>- `require_all_success`: bool — If True, analysis fails when any OEM type collection failed. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `log_service_path`: str — Redfish path to the LogService (e.g. DiagLogs).<br>- `oem_diagnostic_types_allowable`: Optional[list[str]] — Allowable OEM diagnostic types for this architecture/BMC. When set, used for validation and as default for oem_diagno...<br>- `oem_diagnostic_types`: list[str] — OEM diagnostic types to collect. When empty and oem_diagnostic_types_allowable is set, defaults to that list.<br>- `task_timeout_s`: int — Max seconds to wait for each BMC task. | [RedfishOemDiagDataModel](#RedfishOemDiagDataModel-Model) | [RedfishOemDiagCollector](#Collector-Class-RedfishOemDiagCollector) | [RedfishOemDiagAnalyzer](#Data-Analyzer-Class-RedfishOemDiagAnalyzer) |
+| BmcFruPlugin | Redfish GET: explicit paths from collection_args.uris (no endpoints are built in).<br>Redfish GET of each collection member that is only an &#64;odata.id reference, when expand_members is true.<br>When auto_discover is true: Redfish GET walk of the fixed, standard DMTF Redfish schema paths in fru_templates.ASSEMBLY_TEMPLATES (for example Systems/{id}/Processors/{id}/Assembly), starting at collection_args.discovery_roots and enumerating each collection to discover real instance IDs, bounded by max_discovery_requests / max_discovery_depth. Only a discovered 'replaceable' resource's own body and its Assembly sub-resource (when present) are collected; collection bodies used only to enumerate instance IDs are not.<br>Optionally appends a Redfish $expand query to discovery's collection GETs so members are returned inline (expand_collections / expand_query), auto-detected from the service root's ProtocolFeaturesSupported.ExpandQuery.<br>Normalizes Assemblies / Members / single-resource bodies into FRU records (name, part number, serial number, manufacturer, model, version, production date).<br>Every GET merges Members&#64;odata.nextLink continuation pages, up to max_pages. | Blank FRU: every identity field is empty, a placeholder, or an erased-EEPROM pattern.<br>Missing required field on a record that is otherwise populated.<br>Misaligned FRU: a field does not fully match the user-supplied regex in analysis_args.expectations.<br>Corrupted field: a control character or the Unicode replacement character (U+FFFD) in a string field; valid non-ASCII UTF-8 content is never flagged.<br>Duplicate serial number across records from different owning resources. A resource and its own nested /Assembly sub-resource (same physical unit reported twice) are not counted as a duplicate against each other.<br>Production date older than analysis_args.min_production_date, and too few records.<br>Each finding can carry a user-supplied AFID from analysis_args.afids.<br>**Analyzer Args:**<br>- `identity_fields`: list[str] — A record is a blank FRU when every one of these fields is empty or a placeholder.<br>- `required_fields`: list[str] — Fields that must be non-blank on a record that is not already reported as a blank FRU.<br>- `blank_values`: list[str] — Case-insensitive values (after stripping whitespace) treated as blank.<br>- `blank_patterns`: list[str] — Regexes (full match) for values treated as blank, by default all-zero or all-0xFF content as left by an erased or unp...<br>- `expectations`: dict[str, dict[str, str]] — Map: record selector -> { field: regex }. The selector is a regex searched in the record name and source URI; use `*`...<br>- `min_production_date`: Optional[str] — ISO date (YYYY-MM-DD). A parseable production_date older than this is reported.<br>- `check_corruption`: bool — Report string fields that contain a control character or the Unicode replacement character (U+FFFD, left behind when...<br>- `check_duplicate_serials`: bool — Report non-blank serial numbers that appear on more than one record.<br>- `min_records`: int — Minimum number of FRU records expected from the collected endpoints (0 = no check).<br>- `afids`: dict[str, Union[int, str]] — Map: finding type (blank_fru, missing_required_field, field_mismatch, corrupted_field, duplicate_serial, production_d... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `uris`: list[str] — Redfish URIs to GET that expose FRU or assembly data, for example an Assembly resource or a FRU device collection. No...<br>- `expand_members`: bool — If True, GET each collection member that is only an &#64;odata.id reference so that per-device FRU data is collected, up...<br>- `max_expanded_members`: int — When expand_members is True: safety cap on the number of member GETs per run.<br>- `max_pages`: int — Safety cap on the number of Members&#64;odata.nextLink continuation pages merged per collection GET (including the first...<br>- `auto_discover`: bool — If True, in addition to uris, walk the fixed set of standard Redfish schema paths in fru_templates.ASSEMBLY_TEMPLATES...<br>- `discovery_roots`: list[str] — Redfish resources that auto_discover starts walking from. Empty (the default) uses the active connection's Redfish se...<br>- `max_discovery_requests`: int — Safety cap on the total number of GET requests auto_discover issues while walking the resource graph.<br>- `max_discovery_depth`: int — Safety cap on how many nested collection levels (for example Chassis -> ThermalEquipment/CDUs -> Reservoirs -> Filter...<br>- `expand_collections`: Optional[bool] — Whether auto_discover appends a Redfish $expand query to each collection GET so members are returned inline, avoiding...<br>- `expand_query`: Optional[str] — Override the exact $expand query fragment auto_discover appends to collection GETs (for example '$expand=.($levels=1)... | [BmcFruDataModel](#BmcFruDataModel-Model) | [BmcFruCollector](#Collector-Class-BmcFruCollector) | [BmcFruAnalyzer](#Data-Analyzer-Class-BmcFruAnalyzer) |
+| AmcJournalctlPlugin | Runs journalctl on the BMC or AMC over SSH and parses the JSON output.<br>Supports modes: all, last_lines, first_lines, line_range, since, until, time_range, unit, boot.<br>The default priority is unset, so debug entries are collected.<br>A non-zero journalctl exit code fails the collection.<br>Entries are capped at collection_args.max_entries. The cap keeps the newest entries, except first_lines and line_range. | Syslog priority 0-3 (emerg/alert/crit/err) is reported as ERROR, 4 (warning) as WARNING.<br>Entries with no priority are treated as ERROR.<br>When analysis_args.group is true (default), matching entries are collapsed with a count.<br>analysis_args.analysis_range_start/end limits which entries are analyzed.<br>**Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of the time window for journal analysis; entries before this are ignored.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of the time window for journal analysis; entries after this are ignored.<br>- `group`: bool — Whether to group journal entries that share a message, priority, and syslog identifier. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `mode`: <enum 'JournalctlMode'> — Which slice of the BMC journal to collect.<br>- `priority`: Optional[str] — Maximum syslog priority to collect, passed to journalctl -p. Null collects every priority, including debug.<br>- `line_count`: int — Entry count for last_lines (newest), first_lines (oldest), and unit (newest).<br>- `line_start`: Optional[int] — First entry to collect in line_range mode, counting from the oldest entry.<br>- `line_end`: Optional[int] — Last entry to collect in line_range mode, counting from the oldest entry.<br>- `collect_since`: Optional[str] — Collect entries at or after this time, for since and time_range modes (ISO 8601).<br>- `collect_until`: Optional[str] — Collect entries at or before this time, for until and time_range modes (ISO 8601).<br>- `unit`: Optional[list[str]] — Systemd unit(s) to collect in unit mode, for example mctpd.service or ["mctpd.service", "pldmd.service"]. A single st...<br>- `boots`: int — Number of most recent boots to collect in boot mode; 1 is the current boot.<br>- `max_entries`: int — Hard ceiling on entries returned by any mode. | [JournalctlData](#JournalctlData-Model) | [JournalctlCollector](#Collector-Class-JournalctlCollector) | [JournalctlAnalyzer](#Data-Analyzer-Class-JournalctlAnalyzer) |
+| BmcJournalctlPlugin | Runs journalctl on the BMC or AMC over SSH and parses the JSON output.<br>Supports modes: all, last_lines, first_lines, line_range, since, until, time_range, unit, boot.<br>The default priority is unset, so debug entries are collected.<br>A non-zero journalctl exit code fails the collection.<br>Entries are capped at collection_args.max_entries. The cap keeps the newest entries, except first_lines and line_range. | Syslog priority 0-3 (emerg/alert/crit/err) is reported as ERROR, 4 (warning) as WARNING.<br>Entries with no priority are treated as ERROR.<br>When analysis_args.group is true (default), matching entries are collapsed with a count.<br>analysis_args.analysis_range_start/end limits which entries are analyzed.<br>**Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of the time window for journal analysis; entries before this are ignored.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of the time window for journal analysis; entries after this are ignored.<br>- `group`: bool — Whether to group journal entries that share a message, priority, and syslog identifier. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `mode`: <enum 'JournalctlMode'> — Which slice of the BMC journal to collect.<br>- `priority`: Optional[str] — Maximum syslog priority to collect, passed to journalctl -p. Null collects every priority, including debug.<br>- `line_count`: int — Entry count for last_lines (newest), first_lines (oldest), and unit (newest).<br>- `line_start`: Optional[int] — First entry to collect in line_range mode, counting from the oldest entry.<br>- `line_end`: Optional[int] — Last entry to collect in line_range mode, counting from the oldest entry.<br>- `collect_since`: Optional[str] — Collect entries at or after this time, for since and time_range modes (ISO 8601).<br>- `collect_until`: Optional[str] — Collect entries at or before this time, for until and time_range modes (ISO 8601).<br>- `unit`: Optional[list[str]] — Systemd unit(s) to collect in unit mode, for example mctpd.service or ["mctpd.service", "pldmd.service"]. A single st...<br>- `boots`: int — Number of most recent boots to collect in boot mode; 1 is the current boot.<br>- `max_entries`: int — Hard ceiling on entries returned by any mode. | [JournalctlData](#JournalctlData-Model) | [JournalctlCollector](#Collector-Class-JournalctlCollector) | [JournalctlAnalyzer](#Data-Analyzer-Class-JournalctlAnalyzer) |
+| OobCperPlugin | BMC SSH: copy CPER files from /var/lib/amd-bmc-ras (CPU) and /var/cper (NIC).<br>AMC SSH tunneled through the BMC: copy CPER files from /var/lib/amd-amc-ras (PLDM bundle <= 26.11) or /run/initramfs/cper/amd-amc-ras (>= 26.12).<br>Files are read over one SFTP session per source, with a base64 fallback when SFTP cannot read a file or is not available.<br>Optional (collect_dtb_cpers): run tbai-dbus-interface-test.sh SOC_<n>_ALL on the AMC and copy the DTB CPER it writes to /var/lib/amd-dts. | **Analyzer Args:**<br>- `analysis_range_start`: Optional[datetime.datetime] — Start of time range for analysis (ISO format). Only events on or after this time are analyzed.<br>- `analysis_range_end`: Optional[datetime.datetime] — End of time range for analysis (ISO format). Only events before this time are analyzed.<br>- `decode_cpers`: bool — Decode each collected CPER. For now, decoding functionality is not present. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `sources`: list[nodescraper.plugins.ooband.oob_cper.collector_args.CperSourceSpec] — Directories to copy CPERs from. Defaults: BMC /var/lib/amd-bmc-ras (CPU_CPERs), BMC /var/cper (NIC_CPERs), AMC /var/l...<br>- `cper_files_only`: bool — Copy only \*.cper files. When false, every regular file under each source is copied.<br>- `amc_host`: str — AMC address as seen from the BMC (internal USB network).<br>- `amc_port`: int — AMC SSH port.<br>- `amc_username`: str — AMC SSH username.<br>- `amc_password`: pydantic.types.SecretStr — AMC SSH password. Defaults to the OpenBMC factory default.<br>- `amc_connect_timeout`: int — Seconds to wait for the BMC to open the tunnel to the AMC.<br>- `verify_amc_host_key`: bool — Require the AMC host key to be in known_hosts. Off by default because every AMC uses the same internal address and is...<br>- `sudo`: bool — Run BMC listing commands with sudo, and fall back to 'sudo base64' when SFTP cannot read a file. For BMC logins that...<br>- `collect_dtb_cpers`: bool — Generate and collect DTB (debug trace buffer) CPERs from the AMC. Off by default because, unlike the other sources, t...<br>- `dtb_socs`: list[int] — SOC indexes to generate a DTB CPER for when collect_dtb_cpers is true.<br>- `dtb_poll_timeout`: int — Seconds to wait for each SOC's DTB CPER file to appear on the AMC.<br>- `dtb_remove_after_collect`: bool — Delete each DTB CPER from the AMC once it has been copied, so repeated runs do not fill /var/lib/amd-dts. Only files...<br>- `timeout`: int — Per-command timeout in seconds. | [OobCperDataModel](#OobCperDataModel-Model) | [OobCperCollector](#Collector-Class-OobCperCollector) | [OobCperAnalyzer](#Data-Analyzer-Class-OobCperAnalyzer) |
+| AmcRedfishEndpointPlugin | Redfish GET: explicit paths from collection_args.uris (parallel when max_workers>1).<br>Optional paged GET following the Members collection OData nextLink field when follow_next_link is true.<br>Redfish GET tree: when discover_tree is true, walks from api_root using Redfish resource links. Oem and OriginOfCondition subtrees are not followed. Collection pages and individual log entries are capped by collection_args. | For each entry in analysis_args.checks, reads JSON paths in collected responses and compares values to constraints (eq, min/max, anyOf, regex, exists).<br>URI key `*` runs checks against every collected response body.<br>**Analyzer Args:**<br>- `checks`: dict[str, dict[str, Union[int, float, str, bool, dict[str, Any]]]] — Map: URI or `*` -> { property_path: constraint }. URI keys must match a key in the collected responses (exact match).... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `uris`: list[str] — Redfish URIs to GET. Ignored when discover_tree is True.<br>- `discover_tree`: bool — If True, discover endpoints from the BMC Redfish tree (service root and links) instead of using uris.<br>- `tree_max_depth`: int — When discover_tree is True: max traversal depth (1=service root only, 2=root + collections, 3=+ members).<br>- `tree_max_endpoints`: int — When discover_tree is True: max endpoints to discover (0=no limit).<br>- `tree_max_collection_pages`: int — When discover_tree is True: max pages to collect for each paginated collection.<br>- `tree_max_log_entry_members`: int — When discover_tree is True: max individual LogService entries to collect per collection. Zero keeps every referenced...<br>- `max_workers`: int — Max concurrent GETs (1=sequential). Use >1 for async endpoint fetches.<br>- `follow_next_link`: bool — If True, follow Redfish Members collection OData nextLink pagination for each URI and merge all pages into a single r...<br>- `max_pages`: int — When follow_next_link is True: safety cap on the number of pages to follow per URI (default 200).<br>- `clear_log_uris`: list[str] — Redfish LogService.ClearLog action URIs to POST {} to after successful collection. Each URI is posted with an empty J... | [RedfishEndpointDataModel](#RedfishEndpointDataModel-Model) | [RedfishEndpointCollector](#Collector-Class-RedfishEndpointCollector) | [RedfishEndpointAnalyzer](#Data-Analyzer-Class-RedfishEndpointAnalyzer) |
+| RedfishEndpointPlugin | Redfish GET: explicit paths from collection_args.uris (parallel when max_workers>1).<br>Optional paged GET following the Members collection OData nextLink field when follow_next_link is true.<br>Redfish GET tree: when discover_tree is true, walks from api_root using Redfish resource links. Oem and OriginOfCondition subtrees are not followed. Collection pages and individual log entries are capped by collection_args. | For each entry in analysis_args.checks, reads JSON paths in collected responses and compares values to constraints (eq, min/max, anyOf, regex, exists).<br>URI key `*` runs checks against every collected response body.<br>**Analyzer Args:**<br>- `checks`: dict[str, dict[str, Union[int, float, str, bool, dict[str, Any]]]] — Map: URI or `*` -> { property_path: constraint }. URI keys must match a key in the collected responses (exact match).... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `uris`: list[str] — Redfish URIs to GET. Ignored when discover_tree is True.<br>- `discover_tree`: bool — If True, discover endpoints from the BMC Redfish tree (service root and links) instead of using uris.<br>- `tree_max_depth`: int — When discover_tree is True: max traversal depth (1=service root only, 2=root + collections, 3=+ members).<br>- `tree_max_endpoints`: int — When discover_tree is True: max endpoints to discover (0=no limit).<br>- `tree_max_collection_pages`: int — When discover_tree is True: max pages to collect for each paginated collection.<br>- `tree_max_log_entry_members`: int — When discover_tree is True: max individual LogService entries to collect per collection. Zero keeps every referenced...<br>- `max_workers`: int — Max concurrent GETs (1=sequential). Use >1 for async endpoint fetches.<br>- `follow_next_link`: bool — If True, follow Redfish Members collection OData nextLink pagination for each URI and merge all pages into a single r...<br>- `max_pages`: int — When follow_next_link is True: safety cap on the number of pages to follow per URI (default 200).<br>- `clear_log_uris`: list[str] — Redfish LogService.ClearLog action URIs to POST {} to after successful collection. Each URI is posted with an empty J... | [RedfishEndpointDataModel](#RedfishEndpointDataModel-Model) | [RedfishEndpointCollector](#Collector-Class-RedfishEndpointCollector) | [RedfishEndpointAnalyzer](#Data-Analyzer-Class-RedfishEndpointAnalyzer) |
+| AmcRedfishEventLogPlugin | Redfish GET of <collection_args.log_service_path>/Entries, paged with $skip until Members&#64;odata.count is reached; each page is saved as an artifact.<br>Entries are sorted newest first by Created; collection_args.max_entries keeps only the newest N.<br>Optional LogService.ClearLog after collection (collection_args.clear_logs_after_collection). | Critical entries are reported as ERROR events and Warning entries as WARNING events; OK and other severities are ignored.<br>Entries with the same Severity and MessageId are reported once with a count and the newest message.<br>analysis_args.since, message_id_include and message_id_exclude limit which entries are analyzed.<br>**Analyzer Args:**<br>- `since`: Optional[datetime.datetime] — Only analyze entries created at or after this ISO 8601 time (naive values are UTC). Entries without a parseable Creat...<br>- `message_id_include`: Optional[list[str]] — If set, only analyze entries whose MessageId matches one of these regexes.<br>- `message_id_exclude`: list[str] — Skip entries whose MessageId matches any of these regexes. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `log_service_path`: str — Redfish path to the LogService; entries are read from <log_service_path>/Entries.<br>- `max_entries`: Optional[int] — Keep only the newest N entries (by Created). All pages are still read.<br>- `max_pages`: int — Safety cap on the number of $skip pages requested.<br>- `clear_logs_after_collection`: bool — If True, POST LogService.ClearLog to log_service_path after a successful collection. Requires system_interaction_leve... | [RedfishEventLogDataModel](#RedfishEventLogDataModel-Model) | [RedfishEventLogCollector](#Collector-Class-RedfishEventLogCollector) | [RedfishEventLogAnalyzer](#Data-Analyzer-Class-RedfishEventLogAnalyzer) |
+| RedfishEventLogPlugin | Redfish GET of <collection_args.log_service_path>/Entries, paged with $skip until Members&#64;odata.count is reached; each page is saved as an artifact.<br>Entries are sorted newest first by Created; collection_args.max_entries keeps only the newest N.<br>Optional LogService.ClearLog after collection (collection_args.clear_logs_after_collection). | Critical entries are reported as ERROR events and Warning entries as WARNING events; OK and other severities are ignored.<br>Entries with the same Severity and MessageId are reported once with a count and the newest message.<br>analysis_args.since, message_id_include and message_id_exclude limit which entries are analyzed.<br>**Analyzer Args:**<br>- `since`: Optional[datetime.datetime] — Only analyze entries created at or after this ISO 8601 time (naive values are UTC). Entries without a parseable Creat...<br>- `message_id_include`: Optional[list[str]] — If set, only analyze entries whose MessageId matches one of these regexes.<br>- `message_id_exclude`: list[str] — Skip entries whose MessageId matches any of these regexes. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `log_service_path`: str — Redfish path to the LogService; entries are read from <log_service_path>/Entries.<br>- `max_entries`: Optional[int] — Keep only the newest N entries (by Created). All pages are still read.<br>- `max_pages`: int — Safety cap on the number of $skip pages requested.<br>- `clear_logs_after_collection`: bool — If True, POST LogService.ClearLog to log_service_path after a successful collection. Requires system_interaction_leve... | [RedfishEventLogDataModel](#RedfishEventLogDataModel-Model) | [RedfishEventLogCollector](#Collector-Class-RedfishEventLogCollector) | [RedfishEventLogAnalyzer](#Data-Analyzer-Class-RedfishEventLogAnalyzer) |
+| AmcRedfishInventoryPlugin | GET the Redfish service root and follow standard collection links such as Chassis, Managers, Systems, TelemetryService, and UpdateService.<br>Expand collection members and follow Assembly, PowerSubsystem, FruDevices, Memory, Processors, FirmwareInventory, and metric-report links when the service publishes them.<br>collection_args.collections and collection_args.member_links append extra property names to that profile set. Names already in the set are ignored.<br>Uses the active Redfish connection, including a direct session or the SSH proxy.<br>An SSH-proxy HTTP 404 for a listed collection member is an empty slot and is not a failure. | analysis_args.compare_firmware defaults to true and compares FirmwareInventory across the targets this plugin connected.<br>RedfishInventoryPlugin compares its direct Redfish targets. AmcRedfishInventoryPlugin compares its SSH-proxy targets. The two are not mixed.<br>A different Version, a member missing on a connected target, or a missing or empty Version (recorded as N/A) logs one FW warning per component.<br>Each warning records Version, Status Health, Status State, SoftwareId, Updateable, and Oem SVN. The component id is the published Id and is not normalized.<br>Warnings are written to the analyzer events.json. result.json has the summary count. The console summary is that count, not the per-component table.<br>Fewer than two connected targets, a target that failed to connect, or compare_firmware false does not warn. --data loads one model and does not compare nodes.<br>When no FirmwareInventory members were collected, one warning says the comparison did not run.<br>**Analyzer Args:**<br>- `compare_firmware`: bool — Compare FirmwareInventory across this plugin's connected targets. Default true. A different Version, a member missing... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `profile`: Literal['bmc', 'smc', 'all'] — bmc reads chassis, managers, telemetry, firmware inventory, and systems. smc reads systems, memory, processors, and f...<br>- `collections`: list[str] — Extra service-root property names appended to the profile set. Duplicates are ignored. Empty leaves the profile uncha...<br>- `member_links`: list[str] — Extra property names appended to the profile link set. Duplicates are ignored. Empty leaves the profile unchanged.<br>- `max_pages`: int — Maximum pages to keep for each collection, including the first page.<br>- `enabled`: dict[str, bool] — Turn inventory areas on or off. Omitted areas stay at the profile default, and the default profile enables every area... | [RedfishInventoryDataModel](#RedfishInventoryDataModel-Model) | [RedfishInventoryCollector](#Collector-Class-RedfishInventoryCollector) | [RedfishInventoryAnalyzer](#Data-Analyzer-Class-RedfishInventoryAnalyzer) |
+| RedfishInventoryPlugin | GET the Redfish service root and follow standard collection links such as Chassis, Managers, Systems, TelemetryService, and UpdateService.<br>Expand collection members and follow Assembly, PowerSubsystem, FruDevices, Memory, Processors, FirmwareInventory, and metric-report links when the service publishes them.<br>collection_args.collections and collection_args.member_links append extra property names to that profile set. Names already in the set are ignored.<br>Uses the active Redfish connection, including a direct session or the SSH proxy.<br>An SSH-proxy HTTP 404 for a listed collection member is an empty slot and is not a failure. | analysis_args.compare_firmware defaults to true and compares FirmwareInventory across the targets this plugin connected.<br>RedfishInventoryPlugin compares its direct Redfish targets. AmcRedfishInventoryPlugin compares its SSH-proxy targets. The two are not mixed.<br>A different Version, a member missing on a connected target, or a missing or empty Version (recorded as N/A) logs one FW warning per component.<br>Each warning records Version, Status Health, Status State, SoftwareId, Updateable, and Oem SVN. The component id is the published Id and is not normalized.<br>Warnings are written to the analyzer events.json. result.json has the summary count. The console summary is that count, not the per-component table.<br>Fewer than two connected targets, a target that failed to connect, or compare_firmware false does not warn. --data loads one model and does not compare nodes.<br>When no FirmwareInventory members were collected, one warning says the comparison did not run.<br>**Analyzer Args:**<br>- `compare_firmware`: bool — Compare FirmwareInventory across this plugin's connected targets. Default true. A different Version, a member missing... | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `profile`: Literal['bmc', 'smc', 'all'] — bmc reads chassis, managers, telemetry, firmware inventory, and systems. smc reads systems, memory, processors, and f...<br>- `collections`: list[str] — Extra service-root property names appended to the profile set. Duplicates are ignored. Empty leaves the profile uncha...<br>- `member_links`: list[str] — Extra property names appended to the profile link set. Duplicates are ignored. Empty leaves the profile unchanged.<br>- `max_pages`: int — Maximum pages to keep for each collection, including the first page.<br>- `enabled`: dict[str, bool] — Turn inventory areas on or off. Omitted areas stay at the profile default, and the default profile enables every area... | [RedfishInventoryDataModel](#RedfishInventoryDataModel-Model) | [RedfishInventoryCollector](#Collector-Class-RedfishInventoryCollector) | [RedfishInventoryAnalyzer](#Data-Analyzer-Class-RedfishInventoryAnalyzer) |
+| RedfishOemDiagPlugin | Redfish LogService.CollectDiagnosticData for each entry in collection_args.oem_diagnostic_types (collection_args.log_service_path selects the LogService).<br>Optional binary archives under the plugin log path when log_path is set. | Summarizes success/failure per OEM diagnostic type from collected results.<br>When analysis_args.require_all_success is true, fails the run if any type failed collection.<br>**Analyzer Args:**<br>- `require_all_success`: bool — If True, analysis fails when any OEM type collection failed. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `log_service_path`: str — Redfish path to the LogService (e.g. DiagLogs).<br>- `oem_diagnostic_types_allowable`: Optional[list[str]] — Allowable OEM diagnostic types for this architecture/BMC. When set, used for validation and as default for oem_diagno...<br>- `oem_diagnostic_types`: list[str] — OEM diagnostic types to collect. When empty and oem_diagnostic_types_allowable is set, defaults to that list.<br>- `task_timeout_s`: int — Max seconds to wait for each BMC task.<br>- `clear_logs_after_collection`: bool — If True, POST LogService.ClearLog to the configured log_service_path after a successful collection. Requires system_i... | [RedfishOemDiagDataModel](#RedfishOemDiagDataModel-Model) | [RedfishOemDiagCollector](#Collector-Class-RedfishOemDiagCollector) | [RedfishOemDiagAnalyzer](#Data-Analyzer-Class-RedfishOemDiagAnalyzer) |
 | ServiceabilityPluginMI3XX | Redfish GET: BMC event log Entries (collection_args.rf_event_log_uri; optional uri alias).<br>Paginated Members collection and optional top, reference_time/time_operator filters.<br>Redfish GET: CPER AdditionalDataURI binaries for DiagnosticDataType=CPER events (base64 in data model).<br>Optional chassis Assembly GETs (rf_assembly_uri_template + rf_chassis_devices).<br>Optional firmware bundle inventory GET (rf_firmware_bundle_uri) for component details. | Builds AFID events from collected Redfish event log members (and optional assembly metadata).<br>Optionally decodes CPER attachments via analysis_args.cper_decode_module before hub analysis.<br>Runs the configured Python service hub (hub_python_module) to produce service recommendations.<br>When analysis_args.skip_hub is true, only builds AFID events without running the hub.<br>**Analyzer Args:**<br>- `hub_python_module`: Optional[str] — Import path for the hub module (class implements hub_analyze_method); hub_options forwards kwargs.<br>- `hub_entry_point`: Optional[str] — Registered hub entry point name when hub_python_module is omitted (required in analysis_args).<br>- `hub_raise_on_error`: bool — When True, entry-point hub analyze() exceptions raise instead of status:error.<br>- `hub_prefer_rf_events`: bool — When True and Redfish rf_events are available without decoded CPER data, pass raw rf_events to the entry-point hub fo...<br>- `hub_display_name`: Optional[str] — Optional label for analyzer status messages.<br>- `afid_sag_path`: Optional[str] — Path to AFID_SAG.json. When omitted, uses /opt/amd/afid/AFID_SAG.json.<br>- `hub_init_path_kwarg`: str — Hub __init__ keyword that receives afid_sag_path.<br>- `hub_analyze_method`: str — Hub method called with rf_events first (default get_service_info).<br>- `skip_hub`: bool — If True, only build afid_events without running the service hub.<br>- `cper_decode_module`: Optional[str] — Module import path for CPER decoding when events include CPER attachments.<br>- `cper_decode_method`: str — Callable on cper_decode_module: file-like CPER in, (return_code, decode_dict) out.<br>- `hub_options`: Optional[dict[str, Any]] — Extra kwargs for hub __init__ and analyze; collected cper_data overrides cper_data key.<br>- `from_ac_cycle`: int — from_ac_cycle kwarg for the hub analyze call (merged after hub_options).<br>- `from_date`: Optional[str] — Optional from_date for the hub analyze call (merged after hub_options).<br>- `designation_serials`: Optional[dict[str, str]] — Optional designation_serials for the hub analyze call (merged after hub_options).<br>- `suppress_service_actions`: Optional[list[str]] — Optional suppress_service_actions for the hub analyze call (merged after hub_options). | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `uri`: Optional[str] — Optional alias for ``rf_event_log_uri``. When both ``uri`` and ``rf_event_log_uri`` are explicitly set to non-empty v...<br>- `rf_event_log_uri`: str — Redfish URI for the event log ``Entries`` collection.<br>- `rf_chassis_devices`: Optional[List[str]] — Chassis designations for Assembly GETs; required with ``rf_assembly_uri_template``.<br>- `rf_assembly_uri_template`: Optional[str] — Redfish URI template containing ``{device}`` for each chassis Assembly resource.<br>- `rf_firmware_bundle_uri`: Optional[str] — Redfish URI for firmware bundle inventory when subclasses extract component details.<br>- `follow_next_link`: bool — If True, follow Members&#64;odata.nextLink up to max_pages; else single GET.<br>- `max_pages`: int — Safety cap on the number of pages when following event log pagination.<br>- `top`: Optional[int] — Most recent N entries via $skip after count probe; None collects full window.<br>- `reference_time`: Optional[str] — Optional ISO-8601 date or date-time used with time_operator (e.g. 2026-05-17 or 2026-05-17T13:01:00).<br>- `time_operator`: Optional[Literal['>', '>=', '<', '<=', '==']] — Comparison operator applied when reference_time is set. | [ServiceabilityDataModel](#ServiceabilityDataModel-Model) | [MI3XXCollector](#Collector-Class-MI3XXCollector) | [MI3XXAnalyzer](#Data-Analyzer-Class-MI3XXAnalyzer) |
-| Mi4xxServiceabilityPlugin | Redfish GET: Instinct accelerator event log Entries (collection_args.rf_event_log_uri).<br>MI4xx-only pagination: follows Members&#64;odata.nextLink and falls back to $skip when the BMC reports more entries than one page returns.<br>Paginated Members collection and optional top, reference_time/time_operator filters.<br>Optional chassis Assembly GETs (rf_assembly_uri_template + rf_chassis_devices).<br>Optional firmware bundle inventory GET (rf_firmware_bundle_uri) for component details.<br>Optional AFID_SAG-backed FRU grouping summary when collection_args.afid_sag_path is set. | Builds AFID events from collected Redfish event log members (and optional assembly metadata).<br>Runs the configured entry-point service hub (hub_entry_point in analysis_args) to produce service recommendations.<br>When analysis_args.skip_hub is true, only builds AFID events without running the hub.<br>Supports offline analysis from a prior collection via --data with --collection False.<br>**Analyzer Args:**<br>- `hub_python_module`: Optional[str] — Not used for MI4XX; AFSE is selected via hub_entry_point afse.<br>- `hub_entry_point`: str — Registered AFSE entry point name (MI4XX service hub).<br>- `hub_raise_on_error`: bool — When True, entry-point hub analyze() exceptions raise instead of status:error.<br>- `hub_prefer_rf_events`: bool — When True and Redfish rf_events are available without decoded CPER data, pass raw rf_events to the entry-point hub fo...<br>- `hub_display_name`: Optional[str] — Label for analyzer status messages.<br>- `afid_sag_path`: Optional[str] — Path to AFID_SAG.json. When omitted, uses /opt/amd/afid/AFID_SAG.json.<br>- `hub_init_path_kwarg`: str — Hub __init__ keyword that receives afid_sag_path.<br>- `hub_analyze_method`: str — Hub method called with rf_events first (default get_service_info).<br>- `skip_hub`: bool — If True, only build afid_events without running the service hub.<br>- `cper_decode_module`: Optional[str] — Module import path for CPER decoding when events include CPER attachments.<br>- `cper_decode_method`: str — Callable on cper_decode_module: file-like CPER in, (return_code, decode_dict) out.<br>- `hub_options`: Optional[dict[str, Any]] — Extra kwargs for hub __init__ and analyze; collected cper_data overrides cper_data key.<br>- `from_ac_cycle`: int — from_ac_cycle kwarg for the hub analyze call (merged after hub_options).<br>- `from_date`: Optional[str] — Optional from_date for the hub analyze call (merged after hub_options).<br>- `designation_serials`: Optional[dict[str, str]] — Optional designation_serials for the hub analyze call (merged after hub_options).<br>- `suppress_service_actions`: Optional[list[str]] — Optional suppress_service_actions for the hub analyze call (merged after hub_options).<br>- `rf_event_log_uri`: str — Redfish URI for the Instinct accelerator event log Entries collection. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `rf_event_log_uri`: str — Redfish URI for the Instinct accelerator event log Entries collection.<br>- `follow_next_link`: bool — If True, follow Members&#64;odata.nextLink up to max_pages; else single GET.<br>- `max_pages`: int — Safety cap on the number of pages when following event log pagination.<br>- `top`: Optional[int] — Most recent N entries via $skip after count probe; None collects full window.<br>- `reference_time`: Optional[str] — Optional ISO-8601 date or date-time used with time_operator (e.g. 2026-05-17 or 2026-05-17T13:01:00).<br>- `time_operator`: Optional[Literal['>', '>=', '<', '<=', '==']] — Comparison operator applied when reference_time is set.<br>- `rf_assembly_uri_template`: Optional[str] — Optional Redfish URI template containing {device} for chassis Assembly GETs.<br>- `rf_chassis_devices`: Optional[List[str]] — Optional chassis designations paired with rf_assembly_uri_template.<br>- `rf_firmware_bundle_uri`: Optional[str] — Optional Redfish URI for firmware bundle inventory.<br>- `afid_sag_path`: Optional[str] — Optional AFID_SAG.json path for collector FRU grouping logs. When omitted, FRU summary logging is skipped. | [ServiceabilityDataModel](#ServiceabilityDataModel-Model) | [MI4XXCollector](#Collector-Class-MI4XXCollector) | [MI4XXAnalyzer](#Data-Analyzer-Class-MI4XXAnalyzer) |
+| Mi4xxServiceabilityPlugin | Redfish GET: Instinct accelerator event log Entries (collection_args.rf_event_log_uri).<br>MI4xx-only pagination: follows Members&#64;odata.nextLink and falls back to $skip when the BMC reports more entries than one page returns.<br>Paginated Members collection and optional top, reference_time/time_operator filters.<br>Optional chassis Assembly GETs (rf_assembly_uri_template + rf_chassis_devices).<br>Optional firmware bundle inventory GET (rf_firmware_bundle_uri) for component details.<br>Optional AFID_SAG-backed FRU grouping summary when collection_args.afid_sag_path is set. | Builds AFID events from collected Redfish event log members (and optional assembly metadata).<br>Runs the configured entry-point service hub (hub_entry_point in analysis_args) to produce service recommendations.<br>When analysis_args.skip_hub is true, only builds AFID events without running the hub.<br>Supports offline analysis from a prior collection via --data with --collection False.<br>Writes the top service action to summary.json in the analyzer log directory.<br>**Analyzer Args:**<br>- `hub_python_module`: Optional[str] — Not used for MI4XX; Hub is selected via hub_entry_point afse.<br>- `hub_entry_point`: str — Registered Hub entry point name (default afse).<br>- `hub_raise_on_error`: bool — When True, entry-point hub analyze() exceptions raise instead of status:error.<br>- `hub_prefer_rf_events`: bool — When True and Redfish rf_events are available without decoded CPER data, pass raw rf_events to the entry-point hub fo...<br>- `hub_display_name`: Optional[str] — Label for analyzer status messages.<br>- `afid_sag_path`: Optional[str] — Path to AFID_SAG.json. When omitted, uses /opt/amd/afid/AFID_SAG.json.<br>- `hub_init_path_kwarg`: str — Hub __init__ keyword that receives afid_sag_path.<br>- `hub_analyze_method`: str — Hub method called with rf_events first (default get_service_info).<br>- `skip_hub`: bool — If True, only build afid_events without running the service hub.<br>- `cper_decode_module`: Optional[str] — Module import path for CPER decoding when events include CPER attachments.<br>- `cper_decode_method`: str — Callable on cper_decode_module: file-like CPER in, (return_code, decode_dict) out.<br>- `hub_options`: Optional[dict[str, Any]] — Extra kwargs for hub __init__ and analyze; collected cper_data overrides cper_data key.<br>- `from_ac_cycle`: int — from_ac_cycle kwarg for the hub analyze call (merged after hub_options).<br>- `from_date`: Optional[str] — Optional from_date for the hub analyze call (merged after hub_options).<br>- `designation_serials`: Optional[dict[str, str]] — Optional designation_serials for the hub analyze call (merged after hub_options).<br>- `suppress_service_actions`: Optional[list[str]] — Optional suppress_service_actions for the hub analyze call (merged after hub_options).<br>- `rf_event_log_uri`: str — Redfish URI for the Instinct accelerator event log Entries collection. | **Collection Args:**<br>- `html_view`: bool — When true, include logged command artifacts in command_artifacts.html using human-readable output.<br>- `rf_event_log_uri`: str — Redfish URI for the Instinct accelerator event log Entries collection.<br>- `follow_next_link`: bool — If True, follow Members&#64;odata.nextLink up to max_pages; else single GET.<br>- `max_pages`: int — Safety cap on the number of pages when following event log pagination.<br>- `top`: Optional[int] — Most recent N entries via $skip after count probe; None collects full window.<br>- `reference_time`: Optional[str] — Optional ISO-8601 date or date-time used with time_operator (e.g. 2026-05-17 or 2026-05-17T13:01:00).<br>- `time_operator`: Optional[Literal['>', '>=', '<', '<=', '==']] — Comparison operator applied when reference_time is set.<br>- `rf_assembly_uri_template`: Optional[str] — Optional Redfish URI template containing {device} for chassis Assembly GETs.<br>- `rf_chassis_devices`: Optional[List[str]] — Optional chassis designations paired with rf_assembly_uri_template.<br>- `rf_firmware_bundle_uri`: Optional[str] — Optional Redfish URI for firmware bundle inventory.<br>- `afid_sag_path`: Optional[str] — Optional AFID_SAG.json path for collector FRU grouping logs. When omitted, FRU summary logging is skipped. | [ServiceabilityDataModel](#ServiceabilityDataModel-Model) | [MI4XXCollector](#Collector-Class-MI4XXCollector) | [MI4XXAnalyzer](#Data-Analyzer-Class-MI4XXAnalyzer) |
 
 # Collectors
 
@@ -71,6 +84,56 @@ GenericCollectionDataModel
 - Runs each command from collection_args.commands on the target (in-band host or BMC over OOB SSH).
 - Commands are user-configured; there are no fixed CMD_\* class fields.
 
+## Collector Class AmdSmiFlavorCollector
+
+### Description
+
+amd-smi collector with host/guest driver-flavor support (incl. ESXi mxGPU).
+
+**Bases**: ['AmdSmiCollector']
+
+**Link to code**: [amdsmi_flavor_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/amdsmi/amdsmi_flavor_collector.py)
+
+### Class Variables
+
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>}`
+- **_HOST_DRIVER_MODULES**: `('gim', 'amdgpuv')`
+- **_GUEST_DRIVER_MODULES**: `('amdgpu',)`
+- **_PARTITION_COLUMNS**: `('gpu_id', 'memory', 'accelerator_type', 'accelerator_profile_index', 'partition_id')`
+
+### Provides Data
+
+AmdSmiFlavorDataModel
+
+### Commands
+
+- bad-pages
+- metric --cpu-dimm-pow-consumption {dimm_addr}
+- metric --cpu-dimm-temp-range-rate {dimm_addr}
+- metric --cpu-dimm-thermal-sensor {dimm_addr}
+- metric --cpu-io-bandwidth {bw} {link_id}
+- metric --cpu-lclk-dpm-level {nbio_id}
+- metric --cpu-svi3-vr-controller-temp 0
+- metric --cpu-svi3-vr-controller-temp 1 {rail_index}
+- metric --cpu-xgmi-bandwidth {bw} {link_id}
+- fabric
+- firmware
+- list
+- metric -g all
+- metric --core all
+- metric --cpu all
+- node
+- partition
+- process
+- ras --cper --folder={folder}
+- ras --afid --cper-file {cper_file}
+- static -g all
+- static -g {gpu_id}
+- topology
+- version
+- xgmi -l
+- xgmi -m
+
 ## Collector Class AmdSmiCollector
 
 ### Description
@@ -84,14 +147,15 @@ Class for collection of inband tool amd-smi data.
 ### Class Variables
 
 - **AMD_SMI_EXE**: `amd-smi`
+- **AMD_SMI_FALLBACK_PATHS**: `('/opt/rocm/bin/amd-smi', '/opt/rocm-*/bin/amd-smi', '/usr/local/bin/amd-smi')`
 - **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>}`
-- **CMD_VERSION**: `version --json`
-- **CMD_LIST**: `list --json`
-- **CMD_PROCESS**: `process --json`
-- **CMD_PARTITION**: `partition --json`
-- **CMD_FIRMWARE**: `firmware --json`
-- **CMD_STATIC**: `static -g all --json`
-- **CMD_STATIC_GPU**: `static -g {gpu_id} --json`
+- **CMD_VERSION**: `version`
+- **CMD_LIST**: `list`
+- **CMD_PROCESS**: `process`
+- **CMD_PARTITION**: `partition`
+- **CMD_FIRMWARE**: `firmware`
+- **CMD_STATIC**: `static -g all`
+- **CMD_STATIC_GPU**: `static -g {gpu_id}`
 - **CMD_TOPOLOGY**: `topology`
 - **CMD_METRIC**: `metric -g all`
 - **CMD_BAD_PAGES**: `bad-pages`
@@ -99,6 +163,25 @@ Class for collection of inband tool amd-smi data.
 - **CMD_XGMI_LINK**: `xgmi -l`
 - **CMD_RAS**: `ras --cper --folder={folder}`
 - **CMD_RAS_AFID**: `ras --afid --cper-file {cper_file}`
+- **CMD_FABRIC**: `fabric`
+- **CMD_NODE**: `node`
+- **CMD_METRIC_CPU**: `metric --cpu all`
+- **CMD_METRIC_CORE**: `metric --core all`
+- **CMD_CPU_DIMM_POW**: `metric --cpu-dimm-pow-consumption {dimm_addr}`
+- **CMD_CPU_DIMM_THERMAL**: `metric --cpu-dimm-thermal-sensor {dimm_addr}`
+- **CMD_CPU_DIMM_TEMP_RANGE_RATE**: `metric --cpu-dimm-temp-range-rate {dimm_addr}`
+- **CMD_CPU_SVI3_HOTTEST**: `metric --cpu-svi3-vr-controller-temp 0`
+- **CMD_CPU_SVI3_RAIL**: `metric --cpu-svi3-vr-controller-temp 1 {rail_index}`
+- **CMD_CPU_XGMI_BANDWIDTH**: `metric --cpu-xgmi-bandwidth {bw} {link_id}`
+- **CMD_CPU_IO_BANDWIDTH**: `metric --cpu-io-bandwidth {bw} {link_id}`
+- **CMD_CPU_LCLK_DPM_LEVEL**: `metric --cpu-lclk-dpm-level {nbio_id}`
+- **CPU_LINK_ID_CANDIDATES**: `('P2', 'P3', 'G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7')`
+- **CPU_XGMI_BW_VALUES**: `(1, 2, 4)`
+- **CPU_IO_BW_VALUES**: `(1,)`
+- **CPU_SVI3_RAIL_CANDIDATES**: `(0, 1, 2, 3, 4)`
+- **MAX_DIMM_ADDR**: `24`
+- **MAX_NBIO_ID**: `8`
+- **CPU_SEQUENTIAL_NA_GRACE**: `2`
 
 ### Provides Data
 
@@ -107,17 +190,29 @@ AmdSmiDataModel
 ### Commands
 
 - bad-pages
-- firmware --json
-- list --json
+- metric --cpu-dimm-pow-consumption {dimm_addr}
+- metric --cpu-dimm-temp-range-rate {dimm_addr}
+- metric --cpu-dimm-thermal-sensor {dimm_addr}
+- metric --cpu-io-bandwidth {bw} {link_id}
+- metric --cpu-lclk-dpm-level {nbio_id}
+- metric --cpu-svi3-vr-controller-temp 0
+- metric --cpu-svi3-vr-controller-temp 1 {rail_index}
+- metric --cpu-xgmi-bandwidth {bw} {link_id}
+- fabric
+- firmware
+- list
 - metric -g all
-- partition --json
-- process --json
+- metric --core all
+- metric --cpu all
+- node
+- partition
+- process
 - ras --cper --folder={folder}
 - ras --afid --cper-file {cper_file}
-- static -g all --json
-- static -g {gpu_id} --json
+- static -g all
+- static -g {gpu_id}
 - topology
-- version --json
+- version
 - xgmi -l
 - xgmi -m
 
@@ -133,8 +228,14 @@ Collect BIOS details
 
 ### Class Variables
 
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>, <OSFamily.WINDOWS: 1>}`
 - **CMD_WINDOWS**: `wmic bios get SMBIOSBIOSVersion /Value`
+- **CMD_SYSTEM_WINDOWS**: `wmic computersystem get Manufacturer,Model /Value`
 - **CMD**: `sh -c 'cat /sys/devices/virtual/dmi/id/bios_version'`
+- **CMD_SYS_VENDOR**: `sh -c 'cat /sys/devices/virtual/dmi/id/sys_vendor'`
+- **CMD_PRODUCT_NAME**: `sh -c 'cat /sys/devices/virtual/dmi/id/product_name'`
+- **CMD_ESXI**: `smbiosDump | grep -A5 'BIOS Info (Type 0)' | grep 'Version:' | head -1`
+- **CMD_ESXI_SYSTEM**: `smbiosDump | grep -A20 'System Info (Type 1)'`
 
 ### Provides Data
 
@@ -143,6 +244,11 @@ BiosDataModel
 ### Commands
 
 - sh -c 'cat /sys/devices/virtual/dmi/id/bios_version'
+- smbiosDump | grep -A5 'BIOS Info (Type 0)' | grep 'Version:' | head -1
+- smbiosDump | grep -A20 'System Info (Type 1)'
+- sh -c 'cat /sys/devices/virtual/dmi/id/product_name'
+- wmic computersystem get Manufacturer,Model /Value
+- sh -c 'cat /sys/devices/virtual/dmi/id/sys_vendor'
 - wmic bios get SMBIOSBIOSVersion /Value
 
 ## Collector Class CmdlineCollector
@@ -180,13 +286,17 @@ Collect CPU and GPU count
 
 ### Class Variables
 
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>, <OSFamily.WINDOWS: 1>}`
 - **CMD_GPU_COUNT_LINUX**: `lspci -d {vendorid_ep}: | grep -iE 'VGA|Display|3D|Processing accelerators|Co-processor|Accelerator' | grep -vi 'Virtual Function' | wc -l`
 - **CMD_VF_COUNT_LINUX**: `lspci -d {vendorid_ep}: | grep -i 'Virtual Function' | wc -l`
 - **CMD_LSCPU_LINUX**: `lscpu`
 - **CMD_LSHW_LINUX**: `lshw`
 - **CMD_CPU_COUNT_WINDOWS**: `powershell -Command "(Get-WmiObject -Class Win32_Processor | Measure-Object).Count"`
+- **CMD_CPU_INFO_WINDOWS**: `powershell -NoProfile -Command "`$p = @(Get-CimInstance -ClassName Win32_Processor); `$cores = (`$p | Measure-Object -Property NumberOfCores -Sum).Sum; `$map = @{0='i686'; 5='arm'; 6='ia64'; 9='x86_64'; 12='aarch64'}; `$arch = `$map[[int]`$p[0].Architecture]; Write-Output ('Architecture=' + `$arch); Write-Output ('Cores=' + `$cores)"`
 - **CMD_GPU_COUNT_WINDOWS**: `powershell -Command "(wmic path win32_VideoController get name | findstr AMD | Measure-Object).Count"`
 - **CMD_VF_COUNT_WINDOWS**: `powershell -Command "(Get-VMHostPartitionableGpu | Measure-Object).Count"`
+- **CMD_CPU_COUNT_ESXI**: `esxcli hardware cpu global get | awk '/CPU Packages:/ {print $NF}'`
+- **CMD_PCI_COUNT_ESXI**: `esxcli hardware pci list | grep -iE '^ *Device ID: 0x0*{device_id}([^0-9a-f]|$)' | wc -l`
 
 ### Provides Data
 
@@ -194,11 +304,14 @@ DeviceEnumerationDataModel
 
 ### Commands
 
+- esxcli hardware cpu global get | awk '/CPU Packages:/ {print $NF}'
 - powershell -Command "(Get-WmiObject -Class Win32_Processor | Measure-Object).Count"
+- powershell -NoProfile -Command "`$p = @(Get-CimInstance -ClassName Win32_Processor); `$cores = (`$p | Measure-Object -Property NumberOfCores -Sum).Sum; `$map = @{0='i686'; 5='arm'; 6='ia64'; 9='x86_64'; 12='aarch64'}; `$arch = `$map[[int]`$p[0].Architecture]; Write-Output ('Architecture=' + `$arch); Write-Output ('Cores=' + `$cores)"
 - lspci -d {vendorid_ep}: | grep -iE 'VGA|Display|3D|Processing accelerators|Co-processor|Accelerator' | grep -vi 'Virtual Function' | wc -l
 - powershell -Command "(wmic path win32_VideoController get name | findstr AMD | Measure-Object).Count"
 - lscpu
 - lshw
+- esxcli hardware pci list | grep -iE '^ \*Device ID: 0x0\*{device_id}([^0-9a-f]|$)' | wc -l
 - lspci -d {vendorid_ep}: | grep -i 'Virtual Function' | wc -l
 - powershell -Command "(Get-VMHostPartitionableGpu | Measure-Object).Count"
 
@@ -214,9 +327,10 @@ Collect data on installed DIMMs
 
 ### Class Variables
 
-- **CMD_WINDOWS**: `wmic memorychip get Capacity`
-- **CMD**: `sh -c 'dmidecode -t 17 | tr -s " " | grep -v "Volatile\|None\|Module" | grep Size' 2>/dev/null`
+- **CMD_WINDOWS**: `wmic memorychip get /format:csv`
+- **CMD_DMIDECODE**: `dmidecode -q --type 17`
 - **CMD_DMIDECODE_FULL**: `dmidecode`
+- **MEMORY_DEVICE**: `Memory Device`
 
 ### Provides Data
 
@@ -224,9 +338,9 @@ DimmDataModel
 
 ### Commands
 
-- sh -c 'dmidecode -t 17 | tr -s " " | grep -v "Volatile\|None\|Module" | grep Size' 2>/dev/null
+- dmidecode -q --type 17
 - dmidecode
-- wmic memorychip get Capacity
+- wmic memorychip get /format:csv
 
 ## Collector Class DkmsCollector
 
@@ -265,9 +379,11 @@ Read dmesg log
 
 ### Class Variables
 
-- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>}`
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>}`
 - **CMD**: `dmesg --time-format iso -x`
+- **CMD_ESXI**: `cat /var/log/vmkernel.log`
 - **CMD_LOGS**: `ls -1 /var/log/dmesg* 2>/dev/null | grep -E '^/var/log/dmesg(\.[0-9]+(\.gz)?)?$' || true`
+- **CMD_LOGS_ESXI**: `ls -1 /var/log/vmkernel.* 2>/dev/null | grep -E '^/var/log/vmkernel\.[0-9]+(\.gz)?$' || true`
 
 ### Provides Data
 
@@ -276,7 +392,9 @@ DmesgData
 ### Commands
 
 - dmesg --time-format iso -x
+- cat /var/log/vmkernel.log
 - ls -1 /var/log/dmesg\* 2>/dev/null | grep -E '^/var/log/dmesg(\.[0-9]+(\.gz)?)?$' || true
+- ls -1 /var/log/vmkernel.\* 2>/dev/null | grep -E '^/var/log/vmkernel\.[0-9]+(\.gz)?$' || true
 
 ## Collector Class FabricsCollector
 
@@ -357,6 +475,7 @@ Read kernel version
 
 ### Class Variables
 
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>, <OSFamily.WINDOWS: 1>}`
 - **CMD_WINDOWS**: `wmic os get Version /Value`
 - **CMD**: `sh -c 'uname -a'`
 - **CMD_NUMA_BALANCING**: `sh -c 'cat /proc/sys/kernel/numa_balancing'`
@@ -438,12 +557,15 @@ Collect network configuration details using ip command
 ### Class Variables
 
 - **CMD_ADDR**: `ip addr show`
+- **CMD_LINK**: `ip link show`
 - **CMD_ROUTE**: `ip route show`
 - **CMD_RULE**: `ip rule show`
 - **CMD_NEIGHBOR**: `ip neighbor show`
 - **CMD_ETHTOOL_TEMPLATE**: `ethtool {interface}`
 - **CMD_ETHTOOL_S_TEMPLATE**: `ethtool -S {interface}`
 - **CMD_ETHTOOL_I_TEMPLATE**: `ethtool -i {interface}`
+- **CMD_ETHTOOL_M_TEMPLATE**: `ethtool -m {interface}`
+- **CMD_ETHTOOL_G_TEMPLATE**: `ethtool -g {interface}`
 - **CMD_PING**: `ping`
 - **CMD_WGET**: `wget`
 - **CMD_CURL**: `curl`
@@ -458,9 +580,12 @@ NetworkDataModel
 
 - ip addr show
 - curl
+- ethtool -g {interface}
 - ethtool -i {interface}
+- ethtool -m {interface}
 - ethtool -S {interface}
 - ethtool {interface}
+- ip link show
 - lldpcli show neighbor
 - lldpctl
 - ip neighbor show
@@ -871,11 +996,16 @@ Collect OS details
 
 ### Class Variables
 
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>, <OSFamily.WINDOWS: 1>}`
 - **CMD_VERSION_WINDOWS**: `wmic os get Version /value`
 - **CMD_VERSION**: `cat /etc/*release | grep VERSION_ID`
+- **CMD_VERSION_ESXI**: `esxcli system version get`
 - **CMD_WINDOWS**: `wmic os get Caption /Value`
+- **CMD_ESXI**: `vmware -v`
 - **PRETTY_STR**: `PRETTY_NAME`
 - **CMD**: `sh -c '( lsb_release -ds || (cat /etc/*release | grep PRETTY_NAME) || uname -om ) 2>/dev/null | head -n1'`
+- **CMD_LOAD_AVERAGE**: `cat /proc/loadavg`
+- **CMD_CPU_COUNT**: `grep -c ^processor /proc/cpuinfo`
 
 ### Provides Data
 
@@ -884,7 +1014,11 @@ OsDataModel
 ### Commands
 
 - sh -c '( lsb_release -ds || (cat /etc/\*release | grep PRETTY_NAME) || uname -om ) 2>/dev/null | head -n1'
+- grep -c ^processor /proc/cpuinfo
+- vmware -v
+- cat /proc/loadavg
 - cat /etc/\*release | grep VERSION_ID
+- esxcli system version get
 - wmic os get Version /value
 - wmic os get Caption /Value
 
@@ -944,6 +1078,10 @@ class for collection of PCIe data only supports Linux OS type.
         - The sudo lspci -xxxx command is used to collect the PCIe configuration space for the GPUs in the system
     - otherwise the following commands will be run without sudo:
         - The lspci -x command is used to collect the PCIe configuration space for the GPUs in the system
+    - If collect_all_devices is set, all other PCI devices are also collected:
+        - `lspci -D -nn`: Enumerate every PCI device
+        - `find -L /sys/bus/pci/devices -maxdepth 2 -name physfn`: Identify SR-IOV VFs so they are excluded
+        - Config space is parsed from the `lspci -x`/`lspci -xxxx` dump above
 
 **Bases**: ['InBandDataCollector']
 
@@ -951,7 +1089,9 @@ class for collection of PCIe data only supports Linux OS type.
 
 ### Class Variables
 
-- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>}`
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>}`
+- **_BDF_LINE**: `re.compile('^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-9a-f]+', re.IGNORECASE)`
+- **CMD_PCITOOL_TREE**: `pcitool -t`
 - **CMD_LSPCI_VERBOSE**: `lspci -vvv`
 - **CMD_LSPCI_VERBOSE_TREE**: `lspci -vvvt`
 - **CMD_LSPCI_PATH**: `lspci -PP`
@@ -959,8 +1099,11 @@ class for collection of PCIe data only supports Linux OS type.
 - **CMD_LSPCI_HEX_SUDO**: `lspci -xxxx`
 - **CMD_LSPCI_HEX**: `lspci -x`
 - **CMD_LSPCI_AMD_DEVICES**: `lspci -d {vendor_id}: -nn`
+- **CMD_LSPCI_ALL_DEVICES**: `lspci -D -nn`
+- **CMD_LIST_VFS**: `find -L /sys/bus/pci/devices -maxdepth 2 -name physfn`
 - **CMD_LSPCI_PATH_DEVICE**: `lspci -PP -d {vendor_id}:{dev_id}`
 - **CMD_LSPCI_PATH_DEVICE_DOMAIN**: `lspci -PP -D -d {vendor_id}:{dev_id}`
+- **_LSPCI_HEX_HEADER_RE**: `re.compile('^((?:[0-9a-fA-F]{4}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\\.[0-7])\\s')`
 
 ### Provides Data
 
@@ -968,6 +1111,8 @@ PcieDataModel
 
 ### Commands
 
+- find -L /sys/bus/pci/devices -maxdepth 2 -name physfn
+- lspci -D -nn
 - lspci -d {vendor_id}: -nn
 - lspci -x
 - lspci -xxxx
@@ -977,12 +1122,13 @@ PcieDataModel
 - lspci -PP -D
 - lspci -vvv
 - lspci -vvvt
+- pcitool -t
 
 ## Collector Class ProcessCollector
 
 ### Description
 
-Collect Process details
+Collect aggregate CPU usage and top processes from Linux procfs.
 
 **Bases**: ['InBandDataCollector']
 
@@ -991,9 +1137,9 @@ Collect Process details
 ### Class Variables
 
 - **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>}`
-- **CMD_KFD**: `rocm-smi --showpids`
-- **CMD_CPU_USAGE**: `top -b -n 1`
-- **CMD_PROCESS**: `top -b -n 1 -o %CPU `
+- **CMD_PROC_STAT**: `cat /proc/stat`
+- **CMD_PROCESS_STAT**: `printf "__SAMPLER__:%s\n" "$$"; for f in /proc/[0-9]*/stat; do [ -r "$f" ] || continue; pid="${f#/proc/}"; pid="${pid%/stat}"; [ "$pid" = "$$" ] && continue; printf "%s|" "$pid"; cat "$f" 2>/dev/null || true; printf "\n"; done`
+- **CMD_PROCESS_NAMES**: `for p in {pids}; do printf "%s:" "$p"; cat /proc/$p/comm 2>/dev/null || true; printf "\n"; done`
 
 ### Provides Data
 
@@ -1001,9 +1147,9 @@ ProcessDataModel
 
 ### Commands
 
-- top -b -n 1
-- rocm-smi --showpids
-- top -b -n 1 -o %CPU
+- for p in {pids}; do printf "%s:" "$p"; cat /proc/$p/comm 2>/dev/null || true; printf "\n"; done
+- printf "__SAMPLER__:%s\n" "$$"; for f in /proc/[0-9]\*/stat; do [ -r "$f" ] || continue; pid="${f#/proc/}"; pid="${pid%/stat}"; [ "$pid" = "$$" ] && continue; printf "%s|" "$pid"; cat "$f" 2>/dev/null || true; printf "\n"; done
+- cat /proc/stat
 
 ## Collector Class RdmaCollector
 
@@ -1085,8 +1231,11 @@ Collect disk usage details
 
 ### Class Variables
 
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.ESXI: 4>, <OSFamily.LINUX: 3>, <OSFamily.WINDOWS: 1>}`
 - **CMD_WINDOWS**: `wmic LogicalDisk Where DriveType="3" Get DeviceId,Size,FreeSpace`
 - **CMD**: `sh -c 'df -lH -B1 | grep -v 'boot''`
+- **CMD_MOUNT**: `mount`
+- **CMD_ESXI**: `esxcli storage filesystem list`
 
 ### Provides Data
 
@@ -1095,6 +1244,8 @@ StorageDataModel
 ### Commands
 
 - sh -c 'df -lH -B1 | grep -v 'boot''
+- esxcli storage filesystem list
+- mount
 - wmic LogicalDisk Where DriveType="3" Get DeviceId,Size,FreeSpace
 
 ## Collector Class ScaleOutAristaCollector
@@ -1112,7 +1263,7 @@ Collect Arista switch data.
 
 ### Class Variables
 
-- **SUPPORTED_OS_FAMILY**: `{<OSFamily.EOS: 4>, <OSFamily.LINUX: 3>, <OSFamily.UNKNOWN: 2>}`
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.EOS: 5>, <OSFamily.LINUX: 3>, <OSFamily.UNKNOWN: 2>}`
 - **CMD_VERSION**: `show version | json | no-more`
 - **CMD_LLDP_NEIGHBORS**: `show lldp neighbors | json | no-more`
 - **CMD_SYSTEM_ENV**: `show system environment cooling | json | no-more`
@@ -1210,7 +1361,7 @@ Collect Dell SONiC switch data.
 
 ### Class Variables
 
-- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>, <OSFamily.SONIC: 5>, <OSFamily.UNKNOWN: 2>}`
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>, <OSFamily.SONIC: 6>, <OSFamily.UNKNOWN: 2>}`
 - **CMD_VERSION**: `show version | no-more`
 - **CMD_INTERFACE_STATUS**: `show interface status | no-more`
 - **CMD_INTERFACE_COUNTERS**: `show interface counters | no-more`
@@ -1347,6 +1498,77 @@ ScaleOutDellDataModel
 - show running-configuration | no-more
 - show version | no-more
 
+## Collector Class ScaleUpSonicCollector
+
+### Description
+
+Collect scale up SONiC switch data.
+
+    Runs SONiC ``show`` commands over SSH and parses their text output into a
+    :class:`ScaleUpSonicDataModel`. Unlike the Dell collector, commands are
+    issued directly and are **not** wrapped in ``sonic-cli -c``.
+
+**Bases**: ['InBandDataCollector']
+
+**Link to code**: [scale_up_sonic_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/switch/scale_up_sonic/scale_up_sonic_collector.py)
+
+### Class Variables
+
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>, <OSFamily.SONIC: 6>, <OSFamily.UNKNOWN: 2>}`
+- **CMD_VERSION**: `show version`
+- **CMD_INTERFACE_STATUS**: `show interface status`
+- **CMD_INTERFACE_COUNTERS**: `show interface counters`
+- **CMD_FEC_STATUS**: `show interface fec status`
+- **CMD_QUEUE_COUNTERS**: `show queue counters`
+- **CMD_CLOCK**: `show clock`
+- **CMD_PLATFORM_SYSEEPROM**: `show platform syseeprom`
+- **CMD_PLATFORM_FIRMWARE_DETAIL**: `show platform firmware version`
+- **CMD_IP_INTERFACES**: `show ip interfaces`
+- **CMD_LLDP_TABLE**: `show lldp table`
+- **CMD_LLDP_NEIGHBOR**: `show lldp neighbors`
+- **CMD_QUEUE_WATERMARK_UNICAST**: `show queue watermark unicast`
+- **CMD_QUEUE_WATERMARK_MULTICAST**: `show queue watermark multicast`
+- **CMD_QUEUE_PERSISTENT_WATERMARK_UNICAST**: `show queue persistent-watermark unicast`
+- **CMD_QUEUE_PERSISTENT_WATERMARK_MULTICAST**: `show queue persistent-watermark multicast`
+- **CMD_PLATFORM_ENVIRONMENT**: `show platform summary`
+- **_INTERFACE_STATUS_LINE_RE**: `re.compile('^(?P<name>Ethernet\\S*)\\s+(?P<lanes>\\S+)\\s+(?P<speed>\\S+)\\s+(?P<mtu>\\S+)\\s+(?P<fec>\\S+)\\s+(?P<alias>\\S+)\\s+(?P<vlan>\\S+)\\s+(?P<oper>\\S+)\\s+(?P<admin>\\S+)\\s+(?P<type>\\S+)\\s+(?P<asym)`
+- **ARTIFACT_COMMANDS**: `[
+  show clock,
+  show platform syseeprom,
+  show platform firmware version,
+  show ip interfaces,
+  show lldp table,
+  show lldp neighbors,
+  show queue watermark unicast,
+  show queue watermark multicast,
+  show queue persistent-watermark unicast,
+  show queue persistent-watermark multicast,
+  show platform summary
+]`
+
+### Provides Data
+
+ScaleUpSonicDataModel
+
+### Commands
+
+- show clock
+- show interface fec status
+- show interface counters
+- show interface status
+- show ip interfaces
+- show lldp neighbors
+- show lldp table
+- show platform summary
+- show platform firmware version
+- show platform syseeprom
+- show queue counters
+- show queue persistent-watermark multicast
+- show queue persistent-watermark unicast
+- show queue watermark multicast
+- show queue watermark unicast
+- show version
+
 ## Collector Class SysSettingsCollector
 
 ### Description
@@ -1378,7 +1600,7 @@ SysSettingsDataModel
 
 ### Description
 
-Collect sysctl kernel VM settings.
+Collect sysctl kernel VM settings and the full sysctl -a dump.
 
 **Bases**: ['InBandDataCollector']
 
@@ -1387,6 +1609,7 @@ Collect sysctl kernel VM settings.
 ### Class Variables
 
 - **CMD**: `sysctl -n`
+- **CMD_ALL**: `sysctl -a`
 
 ### Provides Data
 
@@ -1395,6 +1618,7 @@ SysctlDataModel
 ### Commands
 
 - sysctl -n
+- sysctl -a
 
 ## Collector Class SyslogCollector
 
@@ -1444,6 +1668,26 @@ UptimeDataModel
 
 - uptime
 
+## Collector Class AmcRedfishDiagCollector
+
+### Description
+
+Collect AMC Manager and Systems diagnostic bundles through SSH-proxy Redfish.
+
+**Bases**: ['RedfishDataCollector']
+
+**Link to code**: [amc_diag_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/amc_redfish_diag/amc_diag_collector.py)
+
+### Provides Data
+
+RedfishOemDiagDataModel
+
+### Documented collection
+
+- SSH-proxy Redfish GET of Managers/Systems LogServices that advertise CollectDiagnosticData.
+- CollectDiagnosticData for each collection_args.collections entry (Manager dump and OEM AllLogs by default).
+- Optional binary archives under the plugin log path when log_path is set.
+
 ## Collector Class BmcArchiveCollector
 
 ### Description
@@ -1469,6 +1713,85 @@ BmcArchiveDataModel
 - SSH (BMC) shell: tar+gzip archives for each path in collection_args (see PathSpec entries).
 - Uses sudo on the BMC when collection_args paths require elevated access.
 
+## Collector Class BmcFruCollector
+
+### Description
+
+Collects FRU / assembly data from collection_args.uris and/or auto-discovery.
+
+**Bases**: ['RedfishDataCollector']
+
+**Link to code**: [fru_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_fru_plugin/fru_collector.py)
+
+### Class Variables
+
+- **_expand_resolved**: `False`
+- **_expand_query_resolved**: `None`
+
+### Provides Data
+
+BmcFruDataModel
+
+### Documented collection
+
+- Redfish GET: explicit paths from collection_args.uris (no endpoints are built in).
+- Redfish GET of each collection member that is only an @odata.id reference, when expand_members is true.
+- When auto_discover is true: Redfish GET walk of the fixed, standard DMTF Redfish schema paths in fru_templates.ASSEMBLY_TEMPLATES (for example Systems/{id}/Processors/{id}/Assembly), starting at collection_args.discovery_roots and enumerating each collection to discover real instance IDs, bounded by max_discovery_requests / max_discovery_depth. Only a discovered 'replaceable' resource's own body and its Assembly sub-resource (when present) are collected; collection bodies used only to enumerate instance IDs are not.
+- Optionally appends a Redfish $expand query to discovery's collection GETs so members are returned inline (expand_collections / expand_query), auto-detected from the service root's ProtocolFeaturesSupported.ExpandQuery.
+- Normalizes Assemblies / Members / single-resource bodies into FRU records (name, part number, serial number, manufacturer, model, version, production date).
+- Every GET merges Members@odata.nextLink continuation pages, up to max_pages.
+
+## Collector Class JournalctlCollector
+
+### Description
+
+Collect BMC journal entries by running journalctl over BMC SSH.
+
+**Bases**: ['InBandDataCollector']
+
+**Link to code**: [bmc_journalctl_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_journalctl/bmc_journalctl_collector.py)
+
+### Class Variables
+
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>, <OSFamily.UNKNOWN: 2>}`
+
+### Provides Data
+
+JournalctlData
+
+### Documented collection
+
+- Runs journalctl on the BMC or AMC over SSH and parses the JSON output.
+- Supports modes: all, last_lines, first_lines, line_range, since, until, time_range, unit, boot.
+- The default priority is unset, so debug entries are collected.
+- A non-zero journalctl exit code fails the collection.
+- Entries are capped at collection_args.max_entries. The cap keeps the newest entries, except first_lines and line_range.
+
+## Collector Class OobCperCollector
+
+### Description
+
+Copy CPERs from BMC and AMC directories into cpers/<controller>/<source>/ in the log folder.
+
+**Bases**: ['InBandDataCollector']
+
+**Link to code**: [oob_cper_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/oob_cper/oob_cper_collector.py)
+
+### Class Variables
+
+- **SUPPORTED_OS_FAMILY**: `{<OSFamily.LINUX: 3>, <OSFamily.UNKNOWN: 2>}`
+
+### Provides Data
+
+OobCperDataModel
+
+### Documented collection
+
+- BMC SSH: copy CPER files from /var/lib/amd-bmc-ras (CPU) and /var/cper (NIC).
+- AMC SSH tunneled through the BMC: copy CPER files from /var/lib/amd-amc-ras (PLDM bundle <= 26.11) or /run/initramfs/cper/amd-amc-ras (>= 26.12).
+- Files are read over one SFTP session per source, with a base64 fallback when SFTP cannot read a file or is not available.
+- Optional (collect_dtb_cpers): run tbai-dbus-interface-test.sh SOC_<n>_ALL on the AMC and copy the DTB CPER it writes to /var/lib/amd-dts.
+
 ## Collector Class RedfishEndpointCollector
 
 ### Description
@@ -1487,7 +1810,49 @@ RedfishEndpointDataModel
 
 - Redfish GET: explicit paths from collection_args.uris (parallel when max_workers>1).
 - Optional paged GET following the Members collection OData nextLink field when follow_next_link is true.
-- Redfish GET tree: when discover_tree is true, walks from api_root using OData resource id links and Members navigation (depth and endpoint caps from collection_args).
+- Redfish GET tree: when discover_tree is true, walks from api_root using Redfish resource links. Oem and OriginOfCondition subtrees are not followed. Collection pages and individual log entries are capped by collection_args.
+
+## Collector Class RedfishEventLogCollector
+
+### Description
+
+Reads every entry from a Redfish LogService's Entries collection.
+
+**Bases**: ['RedfishDataCollector']
+
+**Link to code**: [event_log_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_event_log/event_log_collector.py)
+
+### Provides Data
+
+RedfishEventLogDataModel
+
+### Documented collection
+
+- Redfish GET of <collection_args.log_service_path>/Entries, paged with $skip until Members@odata.count is reached; each page is saved as an artifact.
+- Entries are sorted newest first by Created; collection_args.max_entries keeps only the newest N.
+- Optional LogService.ClearLog after collection (collection_args.clear_logs_after_collection).
+
+## Collector Class RedfishInventoryCollector
+
+### Description
+
+Collect standard Redfish inventory resources without product-specific validation.
+
+**Bases**: ['RedfishDataCollector']
+
+**Link to code**: [inventory_collector.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_inventory/inventory_collector.py)
+
+### Provides Data
+
+RedfishInventoryDataModel
+
+### Documented collection
+
+- GET the Redfish service root and follow standard collection links such as Chassis, Managers, Systems, TelemetryService, and UpdateService.
+- Expand collection members and follow Assembly, PowerSubsystem, FruDevices, Memory, Processors, FirmwareInventory, and metric-report links when the service publishes them.
+- collection_args.collections and collection_args.member_links append extra property names to that profile set. Names already in the set are ignored.
+- Uses the active Redfish connection, including a direct session or the SSH proxy.
+- An SSH-proxy HTTP 404 for a listed collection member is an empty slot and is not a failure.
 
 ## Collector Class RedfishOemDiagCollector
 
@@ -1570,6 +1935,27 @@ Results for each command configured in collection_args.
 
 - **results**: `list[nodescraper.plugins.generic_collection.generic_collection_data.CommandCollectionResult]`
 
+## AmdSmiFlavorDataModel Model
+
+### Description
+
+AmdSmiDataModel with host/guest driver-flavor model variants allowed.
+
+**Link to code**: [amdsmidata_flavor.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/amdsmi/amdsmidata_flavor.py)
+
+**Bases**: ['AmdSmiDataModel']
+
+### Model annotations and fields
+
+- **version**: `Optional[Union[AmdSmiVersion, HostDriverAmdSmiVersion]]`
+- **gpu_list**: `Optional[list[Union[AmdSmiListItem, HostDriverAmdSmiListItem]]]`
+- **topology**: `Optional[list[Union[Topo, HostDriverTopo]]]`
+- **bad_pages**: `Optional[list[Union[BadPages, HostDriverBadPages]]]`
+- **static**: `Optional[list[Union[AmdSmiStatic, GuestAmdSmiStatic, HostDriverAmdSmiStatic]]]`
+- **metric**: `Optional[list[Union[AmdSmiMetric, GuestAmdSmiMetric, HostDriverAmdSmiMetric]]]`
+- **xgmi_metric**: `Optional[list[Union[XgmiMetrics, HostDriverXgmiMetrics]]]`
+- **xgmi_link**: `Optional[list[Union[XgmiLinks, HostDriverXgmiLinks]]]`
+
 ## AmdSmiDataModel Model
 
 ### Description
@@ -1599,6 +1985,17 @@ Data model for amd-smi data.
 - **metric**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.AmdSmiMetric]]`
 - **xgmi_metric**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.XgmiMetrics]]`
 - **xgmi_link**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.XgmiLinks]]`
+- **fabric**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.Fabric]]`
+- **node**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.NodeInfo]]`
+- **cpu_metric**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuMetric]]`
+- **core_metric**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CoreMetric]]`
+- **cpu_dimm_pow_consumption**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuDimmPowConsumption]]`
+- **cpu_dimm_thermal_sensor**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuDimmThermalSensor]]`
+- **cpu_dimm_temp_range_rate**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuDimmTempRangeRate]]`
+- **cpu_svi3_vr_controller_temp**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuSvi3VrControllerTemp]]`
+- **cpu_xgmi_bandwidth**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuXgmiBandwidth]]`
+- **cpu_io_bandwidth**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuIoBandwidth]]`
+- **cpu_lclk_dpm_level**: `Optional[list[nodescraper.plugins.inband.amdsmi.amdsmidata.CpuLclkDpmLevel]]`
 - **cper_data**: `Optional[list[nodescraper.models.datamodel.FileModel]]`
 - **cper_afids**: `dict[str, int]`
 - **analysis_firmware_ids**: `Optional[list[str]]`
@@ -1613,6 +2010,8 @@ Data model for amd-smi data.
 ### Model annotations and fields
 
 - **bios_version**: `str`
+- **server_vendor**: `Optional[str]`
+- **server_model**: `Optional[str]`
 
 ## CmdlineDataModel Model
 
@@ -1633,6 +2032,8 @@ Data model for amd-smi data.
 ### Model annotations and fields
 
 - **cpu_count**: `Optional[int]`
+- **cpu_architecture**: `Optional[str]`
+- **cpu_cores**: `Optional[int]`
 - **gpu_count**: `Optional[int]`
 - **vf_count**: `Optional[int]`
 - **lscpu_output**: `Optional[str]`
@@ -1640,13 +2041,17 @@ Data model for amd-smi data.
 
 ## DimmDataModel Model
 
+### Description
+
+Inventory of the memory modules installed in the system
+
 **Link to code**: [dimmdata.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/dimm/dimmdata.py)
 
 **Bases**: ['DataModel']
 
 ### Model annotations and fields
 
-- **dimms**: `str`
+- **dimms**: `list[nodescraper.plugins.inband.dimm.dimmdata.DimmInfo]`
 
 ## DkmsDataModel Model
 
@@ -1706,6 +2111,7 @@ Data model for journal logs
 ### Model annotations and fields
 
 - **journal_log**: `str`
+- **journal_logs**: `dict[str, str]`
 - **journal_content_json**: `list[nodescraper.plugins.inband.journal.journaldata.JournalJsonEntry]`
 
 ## KernelDataModel Model
@@ -1768,6 +2174,7 @@ Complete network configuration data
 - **ethtool_info**: `Dict[str, nodescraper.plugins.inband.network.networkdata.EthtoolInfo]`
 - **ethtool_netdevs**: `List[str]`
 - **ethtool_statistics**: `List[nodescraper.plugins.inband.network.ethtool_vendor.EthtoolStatistics]`
+- **ip_link**: `Optional[str]`
 - **accessible**: `Optional[bool]`
 
 ## NicDataModel Model
@@ -1797,6 +2204,7 @@ Collected output of niccli (Broadcom) and nicctl (Pensando) commands.
 - **broadcom_nic_support_rdma**: `Dict[int, str]`
 - **broadcom_nic_performance_profile**: `Dict[int, str]`
 - **broadcom_nic_pcie_relaxed_ordering**: `Dict[int, str]`
+- **broadcom_nic_firmware**: `Dict[int, str]`
 - **pensando_nic_cards**: `List[nodescraper.plugins.inband.nic.nic_data.PensandoNicCard]`
 - **pensando_nic_dcqcn**: `List[nodescraper.plugins.inband.nic.nic_data.PensandoNicDcqcn]`
 - **pensando_nic_environment**: `List[nodescraper.plugins.inband.nic.nic_data.PensandoNicEnvironment]`
@@ -1835,6 +2243,8 @@ NVMe collection output: parsed 'nvme list' entries and per-device command output
 
 - **os_name**: `str`
 - **os_version**: `str`
+- **load_average_1m**: `Optional[float]`
+- **cpu_count**: `Optional[int]`
 
 ## PackageDataModel Model
 
@@ -1865,6 +2275,10 @@ class for collection of PCIe data.
     default.
 
     - pcie_cfg_space: A dictionary of PCIe cfg space for the GPUs obtained with setpci command
+    - vf_pcie_cfg_space: A dictionary of PCIe cfg space for AMD SR-IOV Virtual Functions
+    - other_pcie_cfg_space: A dictionary of PCIe cfg space for PCI devices not on the GPU path
+      (e.g. NICs, NVMe/storage, management controllers). None unless the
+      collector is run with collect_all_devices=True.
     - lspci_verbose: Verbose collection of PCIe data
     - lspci_verbose_tree: Tree view of PCIe data
     - lspci_path: Path view of PCIe data for the GPUs
@@ -1879,8 +2293,13 @@ class for collection of PCIe data.
 
 - **pcie_cfg_space**: `Dict[Annotated[str, AfterValidator(func=validate_bdf)], nodescraper.plugins.inband.pcie.pcie_data.PcieCfgSpace]`
 - **vf_pcie_cfg_space**: `Optional[Dict[Annotated[str, AfterValidator(func=validate_bdf)], nodescraper.plugins.inband.pcie.pcie_data.PcieCfgSpace]]`
+- **other_pcie_cfg_space**: `Optional[Dict[Annotated[str, AfterValidator(func=validate_bdf)], nodescraper.plugins.inband.pcie.pcie_data.PcieCfgSpace]]`
 
 ## ProcessDataModel Model
+
+### Description
+
+CPU execution usage (excluding idle and I/O-wait) and top processes from procfs.
 
 **Link to code**: [processdata.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/process/processdata.py)
 
@@ -1888,7 +2307,6 @@ class for collection of PCIe data.
 
 ### Model annotations and fields
 
-- **kfd_process**: `Optional[int]`
 - **cpu_usage**: `Optional[float]`
 - **processes**: `Optional[list[tuple[str, str]]]`
 
@@ -1954,6 +2372,7 @@ Loaded file or directory contents passed to the analyzer (via --data).
 ### Model annotations and fields
 
 - **storage_data**: `dict[str, nodescraper.plugins.inband.storage.storagedata.DeviceStorageData]`
+- **mount_table**: `Optional[str]`
 
 ## ScaleOutAristaDataModel Model
 
@@ -1989,6 +2408,21 @@ Collected output of Dell SONiC switch commands
 - **ip_route**: `Optional[List[nodescraper.plugins.inband.switch.scale_out_dell.scaleoutdelldata.DellRouteEntry]]`
 - **port_list**: `Optional[List[str]]`
 - **port**: `Optional[Dict[str, nodescraper.plugins.inband.switch.scale_out_dell.scaleoutdelldata.DellPortData]]`
+
+## ScaleUpSonicDataModel Model
+
+### Description
+
+Collected output of SONiC switch commands
+
+**Link to code**: [scaleupsonicdata.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/switch/scale_up_sonic/scaleupsonicdata.py)
+
+**Bases**: ['DataModel']
+
+### Model annotations and fields
+
+- **port_list**: `Optional[List[str]]`
+- **port**: `Optional[Dict[str, nodescraper.plugins.inband.switch.scale_up_sonic.scaleupsonicdata.SonicPortData]]`
 
 ## SysSettingsDataModel Model
 
@@ -2026,6 +2460,7 @@ Data model for sysfs settings: path -> parsed value.
 - **vm_dirty_ratio**: `Optional[int]`
 - **vm_dirty_writeback_centisecs**: `Optional[int]`
 - **kernel_numa_balancing**: `Optional[int]`
+- **settings**: `dict[str, str]`
 
 ## SyslogData Model
 
@@ -2052,6 +2487,20 @@ Data model for in band syslog logs
 - **current_time**: `str`
 - **uptime**: `str`
 
+## RedfishOemDiagDataModel Model
+
+### Description
+
+Collected Redfish OEM diagnostic log results: OEM type -> result (success, error, metadata).
+
+**Link to code**: [oem_diag_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_oem_diag/oem_diag_data.py)
+
+**Bases**: ['DataModel']
+
+### Model annotations and fields
+
+- **results**: `dict[str, nodescraper.plugins.ooband.redfish_oem_diag.oem_diag_data.OemDiagTypeResult]`
+
 ## BmcArchiveDataModel Model
 
 ### Description
@@ -2067,6 +2516,54 @@ Collected BMC directory archives.
 - **results**: `list[nodescraper.plugins.ooband.bmc_archive.bmc_archive_data.ArchiveCollectionResult]`
 - **archives**: `list[nodescraper.connection.inband.inband.BinaryFileArtifact]`
 
+## BmcFruDataModel Model
+
+### Description
+
+FRU records parsed from Redfish responses. The raw responses themselves are not kept
+    here: they are already saved to the collector's artifact directory as command_artifacts.
+
+**Link to code**: [fru_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_fru_plugin/fru_data.py)
+
+**Bases**: ['DataModel']
+
+### Model annotations and fields
+
+- **records**: `list[nodescraper.plugins.ooband.bmc_fru_plugin.fru_data.FruRecord]`
+
+## JournalctlData Model
+
+### Description
+
+BMC journal entries collected with journalctl, plus how they were collected.
+
+**Link to code**: [bmc_journalctl_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_journalctl/bmc_journalctl_data.py)
+
+**Bases**: ['DataModel']
+
+### Model annotations and fields
+
+- **entries**: `list[JournalctlEntry]`
+- **mode**: `str`
+- **command**: `str`
+- **truncated**: `bool`
+
+## OobCperDataModel Model
+
+### Description
+
+CPER files collected out-of-band, grouped by controller and source directory.
+
+**Link to code**: [oob_cper_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/oob_cper/oob_cper_data.py)
+
+**Bases**: ['DataModel']
+
+### Model annotations and fields
+
+- **sources**: `list[CperSourceResult]`
+- **files**: `list[CollectedCperFile]`
+- **_contents_logged**: `bool`
+
 ## RedfishEndpointDataModel Model
 
 ### Description
@@ -2081,19 +2578,35 @@ Collected Redfish endpoint responses: URI -> JSON body.
 
 - **responses**: `dict[str, dict]`
 
-## RedfishOemDiagDataModel Model
+## RedfishEventLogDataModel Model
 
 ### Description
 
-Collected Redfish OEM diagnostic log results: OEM type -> result (success, error, metadata).
+Entries read from one Redfish LogService, newest first.
 
-**Link to code**: [oem_diag_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_oem_diag/oem_diag_data.py)
+**Link to code**: [event_log_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_event_log/event_log_data.py)
 
 **Bases**: ['DataModel']
 
 ### Model annotations and fields
 
-- **results**: `dict[str, nodescraper.plugins.ooband.redfish_oem_diag.oem_diag_data.OemDiagTypeResult]`
+- **log_service_path**: `str`
+- **total_count**: `int`
+- **entries**: `list[EventLogEntry]`
+
+## RedfishInventoryDataModel Model
+
+### Description
+
+Collected standard Redfish inventory responses, keyed by resource path.
+
+**Link to code**: [inventory_data.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_inventory/inventory_data.py)
+
+**Bases**: ['DataModel']
+
+### Model annotations and fields
+
+- **responses**: `dict[str, dict]`
 
 ## ServiceabilityDataModel Model
 
@@ -2187,7 +2700,7 @@ Check dkms matches expected status and version
 
 ### Description
 
-Check dmesg for errors
+Check dmesg (Linux) or vmkernel.log (ESXi) for errors
 
 **Bases**: ['RegexAnalyzer']
 
@@ -2195,13 +2708,16 @@ Check dmesg for errors
 
 ### Class Variables
 
+- **ESXI_TIMESTAMP_PATTERN**: `re.compile('(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d+Z)')`
 - **ERROR_REGEX**: `[
   regex=re.compile('(?:oom_kill_process.*)|(?:Out of memory.*)') message='Out of memory error' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('IO_PAGE_FAULT') message='I/O Page Fault' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('\\bkernel panic\\b.*', re.IGNORECASE) message='Kernel Panic' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
+  regex=re.compile('INFO:\\s+task \\S+:\\d+ blocked for more than \\d+ seconds', re.IGNORECASE) message='Hung task detected' event_category=<EventCategory.OS: 'OS'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('sq_intr') message='SQ Interrupt' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('sram_ecc.*') message='SRAM ECC' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('\\[amdgpu\\]\\] \\*ERROR\\* hw_init of IP block.*') message='Failed to load driver. IP hardware init error.' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
+  regex=re.compile('amdgpu.*MES\\(\\d+,\\s*\\d+\\) failed to respond to msg=\\w+') message='MES failed to respond' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('\\[amdgpu\\]\\] \\*ERROR\\* sw_init of IP block.*') message='Failed to load driver. IP software init error.' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('sched: RT throttling activated.*') message='Real Time throttling activated' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('rcu_preempt detected stalls.*') message='RCU preempt detected stalls' event_category=<EventCategory.SW_DRIVER: 'SW_DRIVER'> event_priority=<EventPriority.ERROR: 3>,
@@ -2231,6 +2747,10 @@ Check dmesg for errors
   regex=re.compile('(?:\\d{4}-\\d+-\\d+T\\d+:\\d+:\\d+,\\d+[+-]\\d+:\\d+)?(.* correctable hardware errors detected in total in \\w+ block.*)') message='RAS Correctable Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.WARNING: 2>,
   regex=re.compile('(?:\\d{4}-\\d+-\\d+T\\d+:\\d+:\\d+,\\d+[+-]\\d+:\\d+)?(.* uncorrectable hardware errors detected in \\w+ block.*)') message='RAS Uncorrectable Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('(?:\\d{4}-\\d+-\\d+T\\d+:\\d+:\\d+,\\d+[+-]\\d+:\\d+)?(.* deferred hardware errors detected in \\w+ block.*)') message='RAS Deferred Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
+  regex=re.compile('(\\d+ new uncorrectable hardware errors detected in \\w+ Block.*)') message='RAS Uncorrectable Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
+  regex=re.compile('(\\d+ new correctable hardware errors detected in \\w+ Block.*)') message='RAS Correctable Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
+  regex=re.compile('(GPU detected ECC Fatal Error\\.)') message='RAS ECC Fatal Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
+  regex=re.compile('(Issuing Whole GPU reset\\.)') message='GPU Reset' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('((?:\\[Hardware Error\\]:\\s+)?event severity: corrected.*)\\n.*(\\[Hardware Error\\]:\\s+Error \\d+, type: corrected.*)\\n.*(\\[Hardware Error\\]:\\s+section_type: PCIe error.*)') message='RAS Corrected PCIe Error' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.WARNING: 2>,
   regex=re.compile('(?:\\d{4}-\\d+-\\d+T\\d+:\\d+:\\d+,\\d+[+-]\\d+:\\d+)?(.*GPU reset begin.*)') message='GPU Reset' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
   regex=re.compile('(?:\\d{4}-\\d+-\\d+T\\d+:\\d+:\\d+,\\d+[+-]\\d+:\\d+)?(.*GPU reset(?:\\(\\d+\\))? failed.*)') message='GPU reset failed' event_category=<EventCategory.RAS: 'RAS'> event_priority=<EventPriority.ERROR: 3>,
@@ -2254,18 +2774,21 @@ Check dmesg for errors
   regex=re.compile('(?:\\[[^\\]]+\\]\\s*)?LNetError:\\s*.*Error\\s*-?\\d+\\s+starting up LNI\\s+\\w+', re.IGNORECASE) message='LNet: Error starting up LNI' event_category=<EventCategory.IO: 'IO'> event_priority=<EventPriority.WARNING: 2>,
   regex=re.compile('LustreError:.*ptlrpc_init_portals\\(\\).*network initiali[sz]ation failed', re.IGNORECASE) message='Lustre: network initialisation failed' event_category=<EventCategory.IO: 'IO'> event_priority=<EventPriority.WARNING: 2>
 ]`
+- **_FILTER_TIMESTAMP_PATTERN**: `re.compile('(\\d{4}-\\d+-\\d+T\\d+:\\d+:\\d+),(\\d+[+-]\\d+:\\d+)|(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d+Z)')`
 
 ### Regex Patterns
 
-*58 items defined*
+*64 items defined*
 
 - **Built-in Regexes:**
 - - Out of memory error: `(?:oom_kill_process.*)|(?:Out of memory.*)`
 - - I/O Page Fault: `IO_PAGE_FAULT`
 - - Kernel Panic: `\bkernel panic\b.*`
+- - Hung task detected: `INFO:\s+task \S+:\d+ blocked for more than \d+ ...`
 - - SQ Interrupt: `sq_intr`
 - - SRAM ECC: `sram_ecc.*`
 - - Failed to load driver. IP hardware init error.: `\[amdgpu\]\] \*ERROR\* hw_init of IP block.*`
+- - MES failed to respond: `amdgpu.*MES\(\d+,\s*\d+\) failed to respond to ...`
 - - Failed to load driver. IP software init error.: `\[amdgpu\]\] \*ERROR\* sw_init of IP block.*`
 - - Real Time throttling activated: `sched: RT throttling activated.*`
 - - RCU preempt detected stalls: `rcu_preempt detected stalls.*`
@@ -2295,6 +2818,10 @@ Check dmesg for errors
 - - RAS Correctable Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`
 - - RAS Uncorrectable Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`
 - - RAS Deferred Error: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`
+- - RAS Uncorrectable Error: `(\d+ new uncorrectable hardware errors detected...`
+- - RAS Correctable Error: `(\d+ new correctable hardware errors detected i...`
+- - RAS ECC Fatal Error: `(GPU detected ECC Fatal Error\.)`
+- - GPU Reset: `(Issuing Whole GPU reset\.)`
 - - RAS Corrected PCIe Error: `((?:\[Hardware Error\]:\s+)?event severity: cor...`
 - - GPU Reset: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`
 - - GPU reset failed: `(?:\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+)?(....`
@@ -2358,6 +2885,10 @@ Check memory usage is within the maximum allowed used memory
 
 **Link to code**: [memory_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/memory/memory_analyzer.py)
 
+### Class Variables
+
+- **_INSTALLED_MEMORY_TOLERANCE**: `0.98`
+
 ## Data Analyzer Class NetworkAnalyzer
 
 ### Description
@@ -2377,6 +2908,16 @@ Analyze niccli/nicctl data; checks Broadcom support_rdma, performance_profile (R
 **Bases**: ['DataAnalyzer']
 
 **Link to code**: [nic_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/nic/nic_analyzer.py)
+
+## Data Analyzer Class NvmeAnalyzer
+
+### Description
+
+Check NVMe SMART health data.
+
+**Bases**: ['DataAnalyzer']
+
+**Link to code**: [nvme_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/nvme/nvme_analyzer.py)
 
 ## Data Analyzer Class OsAnalyzer
 
@@ -2430,7 +2971,7 @@ Check PCIe Data for errors
 
 ### Description
 
-Check cpu and kfd processes are within allowed maximum cpu and gpu usage
+Check aggregate CPU usage against the configured maximum.
 
 **Bases**: ['DataAnalyzer']
 
@@ -2484,6 +3025,14 @@ Check storage usage
 
 **Link to code**: [storage_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/storage/storage_analyzer.py)
 
+### Class Variables
+
+- **LOOP_DEVICE_REGEX**: `re.compile('^/dev/loop\\d+$')`
+
+### Regex Patterns
+
+- **LOOP_DEVICE_REGEX**: `^/dev/loop\d+$`
+
 ## Data Analyzer Class ScaleOutAristaAnalyzer
 
 ### Description
@@ -2524,6 +3073,26 @@ Check Dell SONiC switch data for errors and warnings.
 - **PORT_NAME_RE**: `re.compile('^(?:Eth)?(\\d+(?:/\\d+)*)$', re.IGNORECASE)`
 - **PORT_FORMAT_HINT**: `expected slash-separated decimals (e.g. 'M/S', 'A/B/C')`
 
+## Data Analyzer Class ScaleUpSonicAnalyzer
+
+### Description
+
+Check scale up SONiC switch data for errors and warnings.
+
+    Walks every model in the collected :class:`ScaleUpSonicDataModel` and checks
+    each ``error_fields`` / ``warning_fields`` ClassVar against an optional
+    ``ports`` filter.
+
+**Bases**: ['SwitchAnalyzerBase', 'DataAnalyzer']
+
+**Link to code**: [scale_up_sonic_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/switch/scale_up_sonic/scale_up_sonic_analyzer.py)
+
+### Class Variables
+
+- **VENDOR_NAME**: `SONiC`
+- **PORT_NAME_RE**: `re.compile('^(Ethernet\\d+)$')`
+- **PORT_FORMAT_HINT**: `expected full port name 'Ethernet<N>' (e.g. 'Ethernet1')`
+
 ## Data Analyzer Class SysSettingsAnalyzer
 
 ### Description
@@ -2544,6 +3113,72 @@ Check sysctl matches expected sysctl details
 
 **Link to code**: [sysctl_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/sysctl/sysctl_analyzer.py)
 
+## Data Analyzer Class AmcDiagAnalyzer
+
+### Description
+
+Analyze AMC diagnostic archives by scanning dmesg and journal files for error patterns.
+
+**Bases**: ['DataAnalyzer']
+
+**Link to code**: [amc_diag_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/amc_redfish_diag/amc_diag_analyzer.py)
+
+### Documented analysis
+
+- Summarizes collection success/failure per diagnostic type.
+- Extracts dmesg and journal files from AllLogs tarballs and scans for error patterns.
+- Reports kernel panics, BUG/Oops, amdgpu errors, APML errors, I2C failures, FATAL/ASSERT.
+
+## Data Analyzer Class BmcFruAnalyzer
+
+### Description
+
+Reports blank, incomplete, misaligned, corrupted and duplicated FRU records.
+
+**Bases**: ['DataAnalyzer']
+
+**Link to code**: [fru_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_fru_plugin/fru_analyzer.py)
+
+### Documented analysis
+
+- Blank FRU: every identity field is empty, a placeholder, or an erased-EEPROM pattern.
+- Missing required field on a record that is otherwise populated.
+- Misaligned FRU: a field does not fully match the user-supplied regex in analysis_args.expectations.
+- Corrupted field: a control character or the Unicode replacement character (U+FFFD) in a string field; valid non-ASCII UTF-8 content is never flagged.
+- Duplicate serial number across records from different owning resources. A resource and its own nested /Assembly sub-resource (same physical unit reported twice) are not counted as a duplicate against each other.
+- Production date older than analysis_args.min_production_date, and too few records.
+- Each finding can carry a user-supplied AFID from analysis_args.afids.
+
+## Data Analyzer Class JournalctlAnalyzer
+
+### Description
+
+Check BMC journal entries for errors based on syslog priority.
+
+    Entries at notice level (5) or below are not reported. An entry with no priority
+    is treated as an error to avoid silently dropping unclassifiable records.
+
+**Bases**: ['DataAnalyzer']
+
+**Link to code**: [bmc_journalctl_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_journalctl/bmc_journalctl_analyzer.py)
+
+### Documented analysis
+
+- Syslog priority 0-3 (emerg/alert/crit/err) is reported as ERROR, 4 (warning) as WARNING.
+- Entries with no priority are treated as ERROR.
+- When analysis_args.group is true (default), matching entries are collapsed with a count.
+- analysis_args.analysis_range_start/end limits which entries are analyzed.
+
+## Data Analyzer Class OobCperAnalyzer
+
+### Description
+
+Report CPERs found on the BMC/AMC and hand them to the CPER decode mixin.
+
+**Bases**: ['CperAnalysisTaskMixin', 'DataAnalyzer']
+
+**Link to code**: [oob_cper_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/oob_cper/oob_cper_analyzer.py)
+
 ## Data Analyzer Class RedfishEndpointAnalyzer
 
 ### Description
@@ -2556,8 +3191,44 @@ Checks Redfish endpoint responses against configured thresholds and key/value ru
 
 ### Documented analysis
 
-- For each entry in analysis_args.checks, reads JSON paths in collected responses and compares values to constraints (eq, min/max, anyOf, regex, etc.).
+- For each entry in analysis_args.checks, reads JSON paths in collected responses and compares values to constraints (eq, min/max, anyOf, regex, exists).
 - URI key `*` runs checks against every collected response body.
+
+## Data Analyzer Class RedfishEventLogAnalyzer
+
+### Description
+
+Reports Critical and Warning LogService entries as events.
+
+**Bases**: ['DataAnalyzer']
+
+**Link to code**: [event_log_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_event_log/event_log_analyzer.py)
+
+### Documented analysis
+
+- Critical entries are reported as ERROR events and Warning entries as WARNING events; OK and other severities are ignored.
+- Entries with the same Severity and MessageId are reported once with a count and the newest message.
+- analysis_args.since, message_id_include and message_id_exclude limit which entries are analyzed.
+
+## Data Analyzer Class RedfishInventoryAnalyzer
+
+### Description
+
+Compare FirmwareInventory members across the targets this plugin collected.
+
+**Bases**: ['DataAnalyzer']
+
+**Link to code**: [inventory_analyzer.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_inventory/inventory_analyzer.py)
+
+### Documented analysis
+
+- analysis_args.compare_firmware defaults to true and compares FirmwareInventory across the targets this plugin connected.
+- RedfishInventoryPlugin compares its direct Redfish targets. AmcRedfishInventoryPlugin compares its SSH-proxy targets. The two are not mixed.
+- A different Version, a member missing on a connected target, or a missing or empty Version (recorded as N/A) logs one FW warning per component.
+- Each warning records Version, Status Health, Status State, SoftwareId, Updateable, and Oem SVN. The component id is the published Id and is not normalized.
+- Warnings are written to the analyzer events.json. result.json has the summary count. The console summary is that count, not the per-component table.
+- Fewer than two connected targets, a target that failed to connect, or compare_firmware false does not warn. --data loads one model and does not compare nodes.
+- When no FirmwareInventory members were collected, one warning says the comparison did not run.
 
 ## Data Analyzer Class RedfishOemDiagAnalyzer
 
@@ -2607,6 +3278,7 @@ Build AFID events from collected data and run the configured entry-point hub.
 - Runs the configured entry-point service hub (hub_entry_point in analysis_args) to produce service recommendations.
 - When analysis_args.skip_hub is true, only builds AFID events without running the hub.
 - Supports offline analysis from a prior collection via --data with --collection False.
+- Writes the top service action to summary.json in the analyzer log directory.
 
 # Analyzer Args
 
@@ -2631,11 +3303,16 @@ Build AFID events from collected data and run the configured entry-point hub.
 - **check_static_data**: `bool` — If True, run static data checks (e.g. driver version, partition mode).
 - **expected_gpu_processes**: `Optional[int]` — Expected number of GPU processes.
 - **expected_max_power**: `Optional[int]` — Expected maximum power value (e.g. watts).
+- **power**: `Optional[nodescraper.plugins.inband.amdsmi.analyzer_args.PowerConfig]` — GPU power-cap consistency policy.
 - **expected_power_management**: `Optional[str]` — Expected amd-smi metric power_management value per GPU (e.g. DISABLED for active/full power, ENABLED for power-managed idle).
 - **expected_driver_version**: `Optional[str]` — Expected AMD driver version string.
 - **expected_memory_partition_mode**: `Optional[str]` — Expected memory partition mode (e.g. sp3, dp).
 - **expected_compute_partition_mode**: `Optional[str]` — Expected compute partition mode.
 - **expected_firmware_versions**: `Optional[dict[str, str]]` — Expected firmware versions keyed by amd-smi fw_id (e.g. PLDM_BUNDLE).
+- **gpu_memory**: `Optional[nodescraper.plugins.inband.amdsmi.analyzer_args.GpuMemoryConfig]` — Minimum free VRAM threshold to validate for each GPU.
+- **min_hbm_gib_per_gpu**: `Optional[float]` — Minimum HBM capacity in GiB required on each GPU. Compared to amd-smi static vram size.
+- **ecc_required**: `bool` — When true, require UMC RAS ENABLED on each GPU. That block state is the in-band proxy for HBM ECC being on.
+- **check_xgmi_or_peer_links_status**: `bool` — Check XGMI or peer-link status for each GPU.
 - **l0_to_recovery_count_error_threshold**: `Optional[int]` — L0-to-recovery count above which an error is raised.
 - **l0_to_recovery_count_warning_threshold**: `Optional[int]` — L0-to-recovery count above which a warning is raised.
 - **vendorid_ep**: `Optional[str]` — Expected endpoint vendor ID (e.g. for PCIe).
@@ -2644,6 +3321,9 @@ Build AFID events from collected data and run the configured entry-point hub.
 - **devid_ep_vf**: `Optional[str]` — Expected endpoint VF device ID.
 - **sku_name**: `Optional[str]` — Expected SKU name string for GPU.
 - **expected_xgmi_speed**: `Optional[list[float]]` — Expected xGMI speed value(s) (e.g. link rate).
+- **expected_accel_state**: `str` — Expected amd-smi fabric accel_state value.
+- **expected_fabric_type**: `str` — Expected amd-smi fabric fabric_type value.
+- **check_fabric**: `bool` — Check amd-smi fabric state and pod layout. Set true on pod nodes.
 - **analysis_range_start**: `Optional[datetime.datetime]` — Start of time range for time-windowed analysis.
 - **analysis_range_end**: `Optional[datetime.datetime]` — End of time range for time-windowed analysis.
 
@@ -2656,7 +3336,9 @@ Build AFID events from collected data and run the configured entry-point hub.
 ### Annotations / fields
 
 - **exp_bios_version**: `list[str]` — Expected BIOS version(s) to match against collected value (str or list).
-- **regex_match**: `bool` — If True, match exp_bios_version as regex; otherwise exact match.
+- **exp_server_vendor**: `list[str]` — Expected server vendor(s) from DMI system manufacturer (str or list).
+- **exp_server_model**: `list[str]` — Expected server model(s) from DMI system product name (str or list).
+- **regex_match**: `bool` — If True, match expected BIOS, vendor, and model values as regex; otherwise exact match.
 
 ## Analyzer Args Class CmdlineAnalyzerArgs
 
@@ -2679,7 +3361,9 @@ Build AFID events from collected data and run the configured entry-point hub.
 
 ### Annotations / fields
 
-- **cpu_count**: `Optional[list[int]]` — Expected CPU count(s); pass as int or list of ints. Analysis passes if actual is in list.
+- **cpu_count**: `Optional[list[int]]` — Expected CPU socket count(s) from lscpu Socket(s); pass as int or list of ints.
+- **cpu_architecture**: `Optional[list[str]]` — Expected CPU architecture(s) from lscpu Architecture (e.g. x86_64).
+- **min_cpu_cores**: `Optional[int]` — Minimum physical CPU cores, Core(s) per socket times Socket(s). This is not the logical CPU count from nproc.
 - **gpu_count**: `Optional[list[int]]` — Expected GPU count(s); pass as int or list of ints. Analysis passes if actual is in list.
 - **vf_count**: `Optional[list[int]]` — Expected virtual function count(s); pass as int or list of ints. Analysis passes if actual is in list.
 
@@ -2762,8 +3446,24 @@ Arguments for journal analyzer
 
 ### Annotations / fields
 
+- **minimum_system_memory_gib**: `Optional[float]` — Minimum installed system memory in GiB. Compared to MemTotal. Passes when reported memory is at least 98 percent of this value, because the OS reports slightly less than nominal DIMM capacity.
+- **minimum_free_memory_percent**: `Optional[float]` — Minimum available system memory percentage required.
 - **ratio**: `float` — Required free-memory ratio (0-1). Analysis fails if free/total < ratio.
 - **memory_threshold**: `str` — Minimum free memory required (e.g. '30Gi', '1T'). Used when ratio is not sufficient.
+
+## Analyzer Args Class NetworkAnalyzerArgs
+
+### Description
+
+Arguments for network and ethtool analysis.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/network/analyzer_args.py)
+
+### Annotations / fields
+
+- **expected_nic_firmware**: `Optional[str]` — Exact firmware version expected from each collected NIC.
 
 ## Analyzer Args Class NicAnalyzerArgs
 
@@ -2777,6 +3477,7 @@ Analyzer args for niccli/nicctl data, with expected_values keyed by canonical co
 
 ### Annotations / fields
 
+- **expected_nic_firmware**: `Optional[str]` — Exact firmware version expected from each collected NIC.
 - **expected_values**: `Optional[Dict[str, Dict[str, Any]]]` — Per-command expected checks keyed by canonical key (see command_to_canonical_key).
 - **performance_profile_expected**: `str` — Expected Broadcom performance_profile value (case-insensitive). Default RoCE.
 - **support_rdma_disabled_values**: `List[str]` — Values that indicate RDMA is not supported (case-insensitive).
@@ -2788,6 +3489,16 @@ Analyzer args for niccli/nicctl data, with expected_values keyed by canonical co
 - **require_qos_consistent_across_adapters**: `bool` — When True and no expected_qos_\* are set, require all adapters to have the same prio_map, pfc_enabled, and tsa_map.
 - **nicctl_log_error_regex**: `Optional[List[Dict[str, Any]]]` — Optional list of error patterns for nicctl show card logs.
 
+## Analyzer Args Class NvmeAnalyzerArgs
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/nvme/analyzer_args.py)
+
+### Annotations / fields
+
+- **maximum_smart_error_count**: `Optional[int]` — Maximum allowed NVMe SMART media error count per device.
+
 ## Analyzer Args Class OsAnalyzerArgs
 
 **Bases**: ['AnalyzerArgs']
@@ -2796,6 +3507,7 @@ Analyzer args for niccli/nicctl data, with expected_values keyed by canonical co
 
 ### Annotations / fields
 
+- **maximum_load_per_cpu_core**: `Optional[float]` — Maximum allowed 1-minute load average per CPU core.
 - **exp_os**: `Union[str, list]` — Expected OS name/version string(s) to match (e.g. from lsb_release or /etc/os-release).
 - **exact_match**: `bool` — If True, require exact match for exp_os; otherwise substring match.
 
@@ -2824,13 +3536,17 @@ Arguments for PCIe analyzer
 
 ### Annotations / fields
 
-- **exp_speed**: `int` — Expected PCIe link speed (generation 1–5).
+- **exp_speed**: `int` — Expected PCIe link speed (generation 1–6).
 - **exp_width**: `int` — Expected PCIe link width in lanes (1–16).
 - **exp_sriov_count**: `int` — Expected SR-IOV virtual function count.
 - **exp_gpu_count_override**: `Optional[int]` — Override expected GPU count for validation.
 - **exp_max_payload_size**: `Union[Dict[int, int], int, NoneType]` — Expected max payload size: int for all devices, or dict keyed by device ID.
 - **exp_max_rd_req_size**: `Union[Dict[int, int], int, NoneType]` — Expected max read request size: int for all devices, or dict keyed by device ID.
 - **exp_ten_bit_tag_req_en**: `Union[Dict[int, int], int, NoneType]` — Expected 10-bit tag request enable: int for all devices, or dict keyed by device ID.
+- **analyze_other_devices**: `bool` — When True, also check the PCI Express devices in other_pcie_cfg_space for AER, status, lane and device errors.
+- **exp_nic_count**: `Optional[int]` — Expected number of physical network controllers (NICs) bucketed from the collected PCI devices. Ports of a multi-port NIC count once and SR-IOV VFs are excluded. Only checked when set. Requires the collector to run with collect_all_devices=True.
+- **exp_nic_speed**: `Optional[int]` — Expected NIC PCIe link speed (generation 1-6). Only checked when set.
+- **exp_nic_width**: `Optional[int]` — Expected NIC PCIe link width in lanes (1-16). Only checked when set.
 
 ## Analyzer Args Class ProcessAnalyzerArgs
 
@@ -2840,8 +3556,7 @@ Arguments for PCIe analyzer
 
 ### Annotations / fields
 
-- **max_kfd_processes**: `int` — Maximum allowed number of KFD (Kernel Fusion Driver) processes; 0 disables the check.
-- **max_cpu_usage**: `float` — Maximum allowed CPU usage (percent) for process checks.
+- **max_cpu_usage**: `float` — Maximum allowed aggregate CPU execution percentage; idle and I/O-wait time are excluded.
 
 ## Analyzer Args Class RdmaAnalyzerArgs
 
@@ -2855,6 +3570,7 @@ Arguments for the RDMA analyzer.
 
 ### Annotations / fields
 
+- **expected_nic_firmware**: `Optional[str]` — Exact firmware version expected from each collected RDMA NIC.
 - **exclusion_regex**: `Optional[list[str]]` — Regex patterns matched against an interface netdev; matching interfaces are skipped.
 
 ## Analyzer Args Class RegexSearchAnalyzerArgs
@@ -2869,7 +3585,11 @@ Arguments for RegexSearchAnalyzer (dict items match Dmesg-style error_regex).
 
 ### Annotations / fields
 
-- **error_regex**: `Optional[list[dict[str, Any]]]` — Regex patterns to search for; each dict may include regex (str), message, event_category, event_priority (same as Dmesg analyzer error_regex).
+- **error_regex**: `Optional[list[dict[str, Any]]]` — Regex patterns to search for; each dict may include regex (str), message, event_category, event_priority (same as Dmesg analyzer error_regex). Set requires_host_down true to search that pattern only when host_alive is false.
+- **host_alive**: `Optional[bool]` — Host reachability. Patterns with requires_host_down and the garbled-text check run only when this is false.
+- **check_garbled**: `bool` — When host_alive is false, report text that is mostly NUL or Unicode replacement characters. A match needs more garbage characters than both garbled_min_chars and garbled_min_ratio of the text.
+- **garbled_min_chars**: `int` — Minimum garbage-character count the garbled check must exceed.
+- **garbled_min_ratio**: `float` — Minimum garbage-character ratio of the text the garbled check must exceed.
 - **interval_to_collapse_event**: `int` — Seconds within which repeated events are collapsed into one.
 - **num_timestamps**: `int` — Number of timestamps to include per event in output.
 
@@ -2898,6 +3618,7 @@ Arguments for RegexSearchAnalyzer (dict items match Dmesg-style error_regex).
 - **ignore_devices**: `Optional[list[str]]` — Mount points or devices to exclude from free-space checks.
 - **check_devices**: `Optional[list[str]]` — If non-empty, only these mount points or devices are checked.
 - **regex_match**: `bool` — If True, match device/mount names with regex; otherwise exact match.
+- **skip_loop_devices**: `bool` — If True, skip /dev/loopN devices (read-only image mounts that always report 100 percent used) unless listed in check_devices.
 
 ## Analyzer Args Class ScaleOutAristaAnalyzerArgs
 
@@ -2928,6 +3649,21 @@ Arguments for the Dell SONiC switch analyzer.
 
 - **analysis_ports**: `Optional[List[str]]` — Restrict per-port analysis to the given ports. Accepts optional Eth prefix (e.g. ['1/1', '1/31', '1/1/1'] or ['Eth1/1/1']). When omitted, every port present in the data is analyzed. Independent of any collection-time filter.
 - **expected_port_speed**: `int` — Expected interface speed (Mbps) from show interface status (DellInterfaceStatus.speed). Ports with a different speed are flagged.
+
+## Analyzer Args Class ScaleUpSonicAnalyzerArgs
+
+### Description
+
+Arguments for the scale up SONiC switch analyzer.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/inband/switch/scale_up_sonic/analyzer_args.py)
+
+### Annotations / fields
+
+- **analysis_ports**: `Optional[List[str]]` — Restrict per-port analysis to the given full port names (e.g. ['Ethernet1', 'Ethernet31']). When omitted, every port present in the data is analyzed.
+- **expected_port_speed**: `str` — Expected interface speed from show interface status
 
 ## Analyzer Args Class SysSettingsAnalyzerArgs
 
@@ -2966,6 +3702,82 @@ Sysfs settings for analysis via a list of checks (path, expected values, name).
 - **exp_vm_dirty_writeback_centisecs**: `Optional[int]` — Expected vm.dirty_writeback_centisecs value.
 - **exp_kernel_numa_balancing**: `Optional[int]` — Expected kernel.numa_balancing value.
 
+## Analyzer Args Class AmcDiagAnalyzerArgs
+
+### Description
+
+Arguments for AMC diagnostic archive analysis.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/amc_redfish_diag/analyzer_args.py)
+
+### Annotations / fields
+
+- **scan_archives**: `bool` — Extract and scan tarball contents (dmesg, journal) for error patterns.
+- **group**: `bool` — Group identical error messages and report counts.
+
+## Analyzer Args Class BmcFruAnalyzerArgs
+
+### Description
+
+Analyzer args for FRU checks.
+
+    identity_fields / blank_values / blank_patterns ship with sensible defaults below so basic
+    blank-FRU checks work out of the box. required_fields defaults to empty (no field is
+    required unless the user opts in), and nothing platform- or vendor-specific is built in:
+    part numbers, vendor names, serial formats, field-match regexes (expectations) and AFIDs are
+    never hardcoded and must be supplied by the user.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_fru_plugin/analyzer_args.py)
+
+### Annotations / fields
+
+- **identity_fields**: `list[str]` — A record is a blank FRU when every one of these fields is empty or a placeholder.
+- **required_fields**: `list[str]` — Fields that must be non-blank on a record that is not already reported as a blank FRU.
+- **blank_values**: `list[str]` — Case-insensitive values (after stripping whitespace) treated as blank.
+- **blank_patterns**: `list[str]` — Regexes (full match) for values treated as blank, by default all-zero or all-0xFF content as left by an erased or unprogrammed FRU.
+- **expectations**: `dict[str, dict[str, str]]` — Map: record selector -> { field: regex }. The selector is a regex searched in the record name and source URI; use `*` to select every record. A record whose field does not fully match the regex is reported as a field mismatch (misaligned FRU). Field names are the normalized names (part_number, serial_number, manufacturer, model, version, production_date, spare_part_number, sku, name) or any original key of the entry. Example: { "\*": { "serial_number": "[A-Z0-9]{10,}" } }.
+- **min_production_date**: `Optional[str]` — ISO date (YYYY-MM-DD). A parseable production_date older than this is reported.
+- **check_corruption**: `bool` — Report string fields that contain a control character or the Unicode replacement character (U+FFFD, left behind when invalid bytes were decoded as UTF-8). The Redfish spec allows any valid UTF-8 content in a string field, so legitimate non-ASCII text (accented letters, CJK, ...) is never flagged on its own.
+- **check_duplicate_serials**: `bool` — Report non-blank serial numbers that appear on more than one record.
+- **min_records**: `int` — Minimum number of FRU records expected from the collected endpoints (0 = no check).
+- **afids**: `dict[str, Union[int, str]]` — Map: finding type (blank_fru, missing_required_field, field_mismatch, corrupted_field, duplicate_serial, production_date_too_old, too_few_records) -> AFID attached to the event data for that finding. No AFIDs are built in.
+
+## Analyzer Args Class JournalctlAnalyzerArgs
+
+### Description
+
+Arguments for BMC journalctl entry analysis.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [bmc_journalctl_analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/bmc_journalctl/bmc_journalctl_analyzer_args.py)
+
+### Annotations / fields
+
+- **analysis_range_start**: `Optional[datetime.datetime]` — Start of the time window for journal analysis; entries before this are ignored.
+- **analysis_range_end**: `Optional[datetime.datetime]` — End of the time window for journal analysis; entries after this are ignored.
+- **group**: `bool` — Whether to group journal entries that share a message, priority, and syslog identifier.
+
+## Analyzer Args Class OobCperAnalyzerArgs
+
+### Description
+
+Arguments for OobCperAnalyzer.
+
+**Bases**: ['TimeRangeAnalysisArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/oob_cper/analyzer_args.py)
+
+### Annotations / fields
+
+- **analysis_range_start**: `Optional[datetime.datetime]` — Start of time range for analysis (ISO format). Only events on or after this time are analyzed.
+- **analysis_range_end**: `Optional[datetime.datetime]` — End of time range for analysis (ISO format). Only events before this time are analyzed.
+- **decode_cpers**: `bool` — Decode each collected CPER. For now, decoding functionality is not present.
+
 ## Analyzer Args Class RedfishEndpointAnalyzerArgs
 
 ### Description
@@ -2978,7 +3790,37 @@ Analyzer args for config-driven Redfish checks.
 
 ### Annotations / fields
 
-- **checks**: `dict[str, dict[str, Union[int, float, str, bool, dict[str, Any]]]]` — Map: URI or `*` -> { property_path: constraint }. URI keys must match a key in the collected responses (exact match). Use `*` as the key to apply the inner constraints to every collected response body. Property paths use '/' for nesting and indices, e.g. 'Status/Health', 'PowerControl/0/PowerConsumedWatts'. Constraints: 'eq' — value must equal the given literal (int, float, str, bool). 'min' — value must be numeric and >= the given number. 'max' — value must be numeric and <= the given number. 'anyOf' — value must be in the given list (OR; any match passes). Example: { "/redfish/v1/Systems/1": { "Status/Health": { "anyOf": ["OK", "Warning"] }, "PowerState": "On" }, "\*": { "Status/Health": { "anyOf": ["OK"] } } }.
+- **checks**: `dict[str, dict[str, Union[int, float, str, bool, dict[str, Any]]]]` — Map: URI or `*` -> { property_path: constraint }. URI keys must match a key in the collected responses (exact match). Use `*` as the key to apply the inner constraints to every collected response body. Property paths use '/' for nesting and indices, e.g. 'Status/Health', 'PowerControl/0/PowerConsumedWatts'. Constraints: 'eq' — value must equal the given literal (int, float, str, bool). 'min' — value must be numeric and >= the given number. 'max' — value must be numeric and <= the given number. 'anyOf' — value must be in the given list (OR; any match passes). 'regex' — value must be a string matching the pattern (Python re.search; anchor with ^ and $ for a full match). 'exists' — true: property must be present and not null; false: property must be absent or null. Example: { "/redfish/v1/Systems/1": { "Status/Health": { "anyOf": ["OK", "Warning"] }, "PowerState": "On" }, "\*": { "Status/Health": { "anyOf": ["OK"] } } }.
+
+## Analyzer Args Class RedfishEventLogAnalyzerArgs
+
+### Description
+
+Analyzer args for Redfish LogService entries.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_event_log/analyzer_args.py)
+
+### Annotations / fields
+
+- **since**: `Optional[datetime.datetime]` — Only analyze entries created at or after this ISO 8601 time (naive values are UTC). Entries without a parseable Created time are always analyzed.
+- **message_id_include**: `Optional[list[str]]` — If set, only analyze entries whose MessageId matches one of these regexes.
+- **message_id_exclude**: `list[str]` — Skip entries whose MessageId matches any of these regexes.
+
+## Analyzer Args Class RedfishInventoryAnalyzerArgs
+
+### Description
+
+Analyzer args for comparing Redfish firmware inventory across targets.
+
+**Bases**: ['AnalyzerArgs']
+
+**Link to code**: [analyzer_args.py](https://github.com/amd/node-scraper/blob/HEAD/nodescraper/plugins/ooband/redfish_inventory/analyzer_args.py)
+
+### Annotations / fields
+
+- **compare_firmware**: `bool` — Compare FirmwareInventory across this plugin's connected targets. Default true. A different Version, a member missing on a connected target, or a missing Version (recorded as N/A) logs one FW warning per component. The warning records Version, Status Health, Status State, SoftwareId, Updateable, and Oem SVN. Ids are compared as published. One connected target, a failed connection, or false skips the comparison. --data loads one model and does not compare nodes.
 
 ## Analyzer Args Class RedfishOemDiagAnalyzerArgs
 
@@ -3027,7 +3869,7 @@ Analyzer args for serviceability plugins that run a Python or entry-point servic
 
 ### Description
 
-Analysis args for Mi4xxServiceabilityPlugin (AFSE entry point).
+Analysis args for Mi4xxServiceabilityPlugin (Hub entry point afse).
 
 **Bases**: ['ServiceabilityAnalyzerArgs']
 
@@ -3035,8 +3877,8 @@ Analysis args for Mi4xxServiceabilityPlugin (AFSE entry point).
 
 ### Annotations / fields
 
-- **hub_python_module**: `Optional[str]` — Not used for MI4XX; AFSE is selected via hub_entry_point afse.
-- **hub_entry_point**: `str` — Registered AFSE entry point name (MI4XX service hub).
+- **hub_python_module**: `Optional[str]` — Not used for MI4XX; Hub is selected via hub_entry_point afse.
+- **hub_entry_point**: `str` — Registered Hub entry point name (default afse).
 - **hub_raise_on_error**: `bool` — When True, entry-point hub analyze() exceptions raise instead of status:error.
 - **hub_prefer_rf_events**: `bool` — When True and Redfish rf_events are available without decoded CPER data, pass raw rf_events to the entry-point hub for redfish transformer parsing.
 - **hub_display_name**: `Optional[str]` — Label for analyzer status messages.

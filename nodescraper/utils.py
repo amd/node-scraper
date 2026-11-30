@@ -24,6 +24,7 @@
 #
 ###############################################################################
 import inspect
+import math
 import os
 import re
 import traceback
@@ -42,6 +43,69 @@ from typing import (
 )
 
 T = TypeVar("T")
+
+
+def _validate_firmware_policy(records: list[Dict[str, Any]], policies: Any) -> list[Dict[str, Any]]:
+    """Validate firmware records against analyzer policies."""
+    policy_list = [policies] if isinstance(policies, dict) else policies or []
+    issues = []
+    for record in records:
+        policy = next(
+            (
+                item
+                for item in policy_list
+                if isinstance(item, dict) and _policy_matches(record, item)
+            ),
+            None,
+        )
+        if policy is None:
+            continue
+        actual = _normalize_firmware_version(record.get("version"))
+        expected = _normalize_firmware_version(policy.get("expected_nic_firmware"))
+        if not actual:
+            reason = "firmware version is unavailable"
+        elif expected and not _firmware_matches(actual, expected):
+            reason = (
+                f"actual {record.get('version')} != expected_nic_firmware "
+                f"{policy.get('expected_nic_firmware')}"
+            )
+        else:
+            continue
+        issues.append({"reason": reason, "record": record, "policy": dict(policy)})
+    return issues
+
+
+def _policy_matches(record: Dict[str, Any], policy: Dict[str, Any]) -> bool:
+    match = policy.get("match", {})
+    if not isinstance(match, dict):
+        return False
+    if not match:
+        match = {field: policy[field] for field in record if field in policy}
+    for field, expected in match.items():
+        actual = record.get(str(field))
+        if actual is None:
+            return False
+        expected_values = expected if isinstance(expected, list) else [expected]
+        if not any(
+            str(actual).strip().lower() == str(value).strip().lower() for value in expected_values
+        ):
+            return False
+    return True
+
+
+def _normalize_firmware_version(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    normalized = str(value).strip().strip("'\"").lower()
+    return normalized or None
+
+
+def _firmware_matches(actual: str, expected_pattern: str) -> bool:
+    try:
+        firmware_regex = re.compile(expected_pattern, re.IGNORECASE)
+    except re.error:
+        return False
+    return firmware_regex.match(actual) is not None
 
 
 class AutoNameStrEnum(Enum):
@@ -125,41 +189,75 @@ def command_result_event_data(
     return data
 
 
-def convert_to_bytes(value: str, si=False) -> int:
-    """
-    Convert human-readable memory sizes (like GB, MB) to bytes.
-    Default to use IEC units.
-    Factor of powers of 2, not 10. (e.g. 1KB is interpeted as 1KiB=1024 bytes)
-    This can be changed with si=True (1KB=1000 bytes)
+def convert_to_bytes(value: str, si=True) -> int:
+    """Convert a memory size string to bytes.
+
+    An IEC suffix (Ki, Mi, Gi, Ti, and the rest) always uses powers of 1024.
+    Without that suffix, ``si=True`` uses powers of 1000 and ``si=False`` uses
+    powers of 1024. A bare number is already a byte count.
     """
     value = value.strip().upper()
     unit_names = ["K", "M", "G", "T", "P", "E", "Z", "Y"]
-    if si:
-        exponent_base = 10
-        exponent_power = 3
-    else:
-        exponent_base = 2
-        exponent_power = 10
-    # Extract the numeric part and the unit
-    pattern = re.compile(r"(\d+\.?\d*)([YZEPTGMK]?)")
+    # Extract the numeric part and the unit. The optional I marks an IEC suffix.
+    pattern = re.compile(r"(\d+\.?\d*)([YZEPTGMK]?)(I?)")
     match = pattern.match(value)
     if not match:
         raise ValueError(f"Invalid memory value: {value}")
 
     # Handle the numeric value and ensure it's a valid number
     try:
-        value = float(match.group(1))
+        number = float(match.group(1))
     except ValueError as err:
         raise ValueError(f"Invalid numeric value in: {value}") from err
 
     unit = match.group(2)
+    iec = bool(match.group(3))
+    if iec or not si:
+        exponent_base = 2
+        exponent_power = 10
+    else:
+        exponent_base = 10
+        exponent_power = 3
 
     # Convert the value to bytes
     for unit_index, unit_name in enumerate(unit_names):
         if unit == unit_name:
-            return int(float(value) * (exponent_base ** ((unit_index + 1) * exponent_power)))
+            return int(number * (exponent_base ** ((unit_index + 1) * exponent_power)))
     # If the unit is not found, it is bytes
-    return int(value)
+    return int(number)
+
+
+_UNIT_BYTES = {
+    "B": 1,
+    "BYTE": 1,
+    "BYTES": 1,
+    "KB": 1024,
+    "KIB": 1024,
+    "MB": 1024**2,
+    "MIB": 1024**2,
+    "GB": 1024**3,
+    "GIB": 1024**3,
+    "TB": 1024**4,
+    "TIB": 1024**4,
+}
+
+
+def unit_size_to_bytes(value: Union[int, float, str], unit: str) -> Optional[float]:
+    """Convert a numeric size and a unit label to bytes.
+
+    KB, MB, GB, and TB use powers of 1024, the same scale as convert_to_bytes.
+    Unknown units and non-numeric values return None.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    factor = _UNIT_BYTES.get((unit or "").strip().upper())
+    if factor is None:
+        return None
+    return number * factor
 
 
 def get_unique_filename(directory, filename) -> str:
@@ -220,6 +318,25 @@ def pascal_to_snake(input_str: str) -> str:
     return normalized.lower()
 
 
+# Byte multiplier for every size unit that a firmware source may report.
+SIZE_UNITS = {
+    "B": 1,
+    "KB": 1024,
+    "KIB": 1024,
+    "MB": 1024**2,
+    "MIB": 1024**2,
+    "GB": 1024**3,
+    "GIB": 1024**3,
+    "TB": 1024**4,
+    "TIB": 1024**4,
+    "PB": 1024**5,
+    "PIB": 1024**5,
+}
+HUMAN_SIZES = {
+    k: v for k, v in SIZE_UNITS.items() if k.upper() in ["B", "KB", "MB", "GB", "TB", "PB"]
+}
+
+
 def bytes_to_human_readable(input_bytes: int) -> str:
     """Converts a bytes int to a human-readable string in B, KB, MB, GB, TB, or PB (decimal).
 
@@ -233,11 +350,31 @@ def bytes_to_human_readable(input_bytes: int) -> str:
         return "0B"
     if input_bytes == 0:
         return "0B"
-    units = [(10**12, "TB"), (10**9, "GB"), (10**6, "MB"), (10**3, "KB"), (1, "B")]
-    for scale, label in units:
+    sizes_reverse_size = sorted(HUMAN_SIZES.items(), key=lambda x: x[1], reverse=True)
+    for name, scale in sizes_reverse_size:
         if input_bytes >= scale:
-            return f"{round(float(input_bytes) / scale, 2)}{label}"
+            return f"{round(float(input_bytes) / scale, 2)} {name}"
     return "0B"
+
+
+def format_bytes(size_bytes: int) -> str:
+    """Render a byte count using the largest binary unit that divides it exactly.
+
+    Unlike :func:`bytes_to_human_readable`, this never rounds: a count that no
+    unit divides exactly is rendered in bytes.
+
+    Args:
+        size_bytes (int): size in bytes.
+
+    Returns:
+        str: human readable size, e.g. "64GB".
+    """
+    sizes_reverse_size = sorted(SIZE_UNITS.items(), key=lambda x: x[1], reverse=True)
+    for unit, factor in sizes_reverse_size:
+        if unit == "B":
+            return f"{size_bytes}B"
+        if size_bytes >= factor and not size_bytes % factor:
+            return f"{size_bytes // factor}{unit}"
 
 
 def find_annotation_in_container(
@@ -278,6 +415,9 @@ def find_annotation_in_container(
                 if result:
                     containers.append(origin)
                     return result, containers
+            # Check if it is not a type cause if you put an origin in its anything
+            if not isinstance(item, type):
+                item = type(item)
             if len(get_args(item)) == 0 and issubclass(item, target_type):
                 containers.append(origin)
                 return item, containers

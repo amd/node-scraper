@@ -41,6 +41,7 @@ from nodescraper.enums import (
 from nodescraper.models import TaskResult
 from nodescraper.utils import get_all_subclasses, get_exception_details
 
+from .collector_args import PcieCollectorArgs
 from .pcie_data import (
     MAX_CAP_ID,
     MAX_ECAP_ID,
@@ -54,7 +55,7 @@ from .pcie_data import (
 )
 
 
-class PcieCollector(InBandDataCollector[PcieDataModel, None]):
+class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
     """class for collection of PCIe data only supports Linux OS type.
 
     This class collects the PCIE config space using the lspci hex dump and then parses the hex dump to get the
@@ -77,13 +78,21 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
         - The sudo lspci -xxxx command is used to collect the PCIe configuration space for the GPUs in the system
     - otherwise the following commands will be run without sudo:
         - The lspci -x command is used to collect the PCIe configuration space for the GPUs in the system
+    - If collect_all_devices is set, all other PCI devices are also collected:
+        - `lspci -D -nn`: Enumerate every PCI device
+        - `find -L /sys/bus/pci/devices -maxdepth 2 -name physfn`: Identify SR-IOV VFs so they are excluded
+        - Config space is parsed from the `lspci -x`/`lspci -xxxx` dump above
 
     """
 
-    SUPPORTED_OS_FAMILY: Set[OSFamily] = {OSFamily.LINUX}
+    SUPPORTED_OS_FAMILY: Set[OSFamily] = {OSFamily.LINUX, OSFamily.ESXI}
+
+    # A bare BDF line that begins an esxcli/lspci device block, e.g. "0000:05:00.0".
+    _BDF_LINE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]+", re.IGNORECASE)
 
     DATA_MODEL = PcieDataModel
 
+    CMD_PCITOOL_TREE = "pcitool -t"
     CMD_LSPCI_VERBOSE = "lspci -vvv"
     CMD_LSPCI_VERBOSE_TREE = "lspci -vvvt"
     CMD_LSPCI_PATH = "lspci -PP"
@@ -91,6 +100,10 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
     CMD_LSPCI_HEX_SUDO = "lspci -xxxx"
     CMD_LSPCI_HEX = "lspci -x"
     CMD_LSPCI_AMD_DEVICES = "lspci -d {vendor_id}: -nn"
+    CMD_LSPCI_ALL_DEVICES = "lspci -D -nn"
+    # Every SR-IOV VF has a physfn link back to its PF. -L follows the
+    # /sys/bus/pci/devices symlinks.
+    CMD_LIST_VFS = "find -L /sys/bus/pci/devices -maxdepth 2 -name physfn"
     CMD_LSPCI_PATH_DEVICE = "lspci -PP -d {vendor_id}:{dev_id}"
     CMD_LSPCI_PATH_DEVICE_DOMAIN = "lspci -PP -D -d {vendor_id}:{dev_id}"
 
@@ -141,6 +154,84 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
 
         return result
 
+    def _detect_vf_bdfs(self) -> Set[str]:
+        """Return the domain-qualified BDFs of all SR-IOV Virtual Functions.
+
+        Returns
+        -------
+        Set[str]
+            BDFs of VFs. Empty if there are none or sysfs could not be read.
+        """
+        res = self._run_sut_cmd(self.CMD_LIST_VFS, sudo=False, log_artifact=False)
+        vf_bdfs: Set[str] = set()
+        # find can exit non-zero for unrelated unreadable entries, so parse stdout regardless.
+        for line in (res.stdout or "").splitlines():
+            # Format: "/sys/bus/pci/devices/0000:03:00.2/physfn"
+            parts = line.strip().split("/")
+            if len(parts) >= 2 and parts[-1] == "physfn":
+                vf_bdfs.add(parts[-2])
+        return vf_bdfs
+
+    def _detect_other_devices(self) -> Optional[List[str]]:
+        """Detect all PCI devices in the system using lspci.
+
+        Enumerates every PCI device with ``lspci -D -nn`` and returns their
+        domain-qualified BDFs. SR-IOV Virtual Functions are skipped so they
+        aren't counted as devices. Devices already collected on the GPU path
+        are filtered out later, in ``_get_other_cfg_space``.
+
+        Returns
+        -------
+        Optional[List[str]]
+            A list of domain-qualified BDFs, or None if the devices could not
+            be enumerated.
+        """
+        other_bdfs: List[str] = []
+
+        res = self._run_sut_cmd(
+            self.CMD_LSPCI_ALL_DEVICES,
+            sudo=False,
+            log_artifact=False,
+        )
+        if res.exit_code != 0 or not res.stdout:
+            self._log_event(
+                category=EventCategory.IO,
+                description="Failed to enumerate PCI devices",
+                data={
+                    "command": self.CMD_LSPCI_ALL_DEVICES,
+                    "exit_code": res.exit_code,
+                    "stderr": res.stderr,
+                },
+                priority=EventPriority.ERROR,
+            )
+            return None
+
+        vf_bdfs = self._detect_vf_bdfs()
+        skipped_vfs: List[str] = []
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            # Format: "0000:02:00.0 Ethernet controller [0200]: Intel ... [8086:1572]"
+            bdf = line.split()[0]
+            if bdf in vf_bdfs or "virtual function" in line.lower():
+                skipped_vfs.append(bdf)
+                continue
+            other_bdfs.append(bdf)
+
+        self._log_event(
+            category=EventCategory.IO,
+            description="Detected PCI devices from system",
+            data={
+                "other_device_count": len(other_bdfs),
+                "bdfs": other_bdfs,
+                "skipped_vf_count": len(skipped_vfs),
+            },
+            priority=EventPriority.INFO,
+        )
+
+        return other_bdfs
+
     def show_lspci_verbose(self, sudo=True) -> Optional[str]:
         """Show lspci with -vvv."""
         return self._run_os_cmd(self.CMD_LSPCI_VERBOSE, sudo=sudo)
@@ -157,13 +248,11 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
         """Show lspci with -PP -D (path view with domain prefix)."""
         return self._run_os_cmd(self.CMD_LSPCI_PATH_DOMAIN, sudo=sudo)
 
-    def show_lspci_hex(self, bdf: Optional[str] = None, sudo=True) -> Optional[str]:
-        """Show lspci with -xxxx."""
-        if sudo:
-            hex_arg = "-xxxx"
-        else:
-            # Sudo required for whole pcie configuration space
-            hex_arg = "-x"
+    def show_lspci_hex(
+        self, bdf: Optional[str] = None, sudo=True, extended: bool = False
+    ) -> Optional[str]:
+        """Show lspci hex config space: -xxxx when extended and sudo, otherwise -x."""
+        hex_arg = "-xxxx" if (sudo and extended) else "-x"
 
         if bdf:
             return self._run_os_cmd(f"lspci {hex_arg} -s {bdf}", sudo=sudo)
@@ -272,6 +361,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
         device_id: str,
         upstream_steps_from_gpu: Optional[int] = 0,
         sudo=True,
+        extended: bool = False,
     ) -> dict[str, PcieCfgSpace]:
         """
         - Generates a nested dictionary with the PCIe configuration space for the bdfs corresponding to the vendor/device ID
@@ -305,7 +395,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
         all_bdf_cfg_space_dict = {}
         for gpu_bdf_list in bdf_list.values():
             for bdf in gpu_bdf_list:
-                new_base_dict = self.get_cfg_by_bdf(bdf, sudo=sudo)
+                new_base_dict = self.get_cfg_by_bdf(bdf, sudo=sudo, extended=extended)
                 all_bdf_cfg_space_dict[bdf] = new_base_dict
         return all_bdf_cfg_space_dict
 
@@ -518,17 +608,11 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
 
         return cap_structure  # type: ignore[return-value]
 
-    def get_cfg_by_bdf(self, bdf: str, sudo=True) -> PcieCfgSpace:
-        """Will fill out a PcieCfgSpace object with the PCIe configuration space for a given BDF"""
-        hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo)
-        if hex_data_raw is None:
-            self._log_event(
-                category=EventCategory.IO,
-                description="Failed to get hex data for BDF.",
-                data={"bdf": bdf},
-                priority=EventPriority.ERROR,
-            )
-            return PcieCfgSpace()
+    def _cfg_space_from_hex(self, hex_data_raw: str, bdf: str) -> Optional[PcieCfgSpace]:
+        """Parse a raw lspci hex dump (Linux ``-xxxx`` or ESXi ``-e``) into a PcieCfgSpace.
+
+        Returns None, after logging an event, when the dump is too short.
+        """
         hex_data: List[int] = self.parse_hex_dump(hex_data_raw)
         if len(hex_data) < 64:
             # Expect at least 256 bytes of data, for the first 256 bytes of the PCIe config space
@@ -538,9 +622,23 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
                 data={"bdf": bdf, "length": len(hex_data)},
                 priority=EventPriority.ERROR,
             )
-            return PcieCfgSpace()
+            return None
         cap_data, ecap_data = self.discover_capability_structure(hex_data)
         return self.get_pcie_cfg(hex_data, cap_data, ecap_data)
+
+    def get_cfg_by_bdf(self, bdf: str, sudo=True, extended: bool = False) -> PcieCfgSpace:
+        """Will fill out a PcieCfgSpace object with the PCIe configuration space for a given BDF"""
+        hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo, extended=extended)
+        if hex_data_raw is None:
+            self._log_event(
+                category=EventCategory.IO,
+                description="Failed to get hex data for BDF.",
+                data={"bdf": bdf},
+                priority=EventPriority.ERROR,
+            )
+            return PcieCfgSpace()
+        cfg_space = self._cfg_space_from_hex(hex_data_raw, bdf)
+        return cfg_space if cfg_space is not None else PcieCfgSpace()
 
     def get_pcie_cfg(
         self,
@@ -595,16 +693,256 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
             if data is not None:
                 self.result.artifacts.append(TextFileArtifact(filename=name, contents=data))
 
+    # Header line of one device in a full lspci hex dump, e.g. "02:00.0 Ethernet ..."
+    # or "0000:02:00.0 Ethernet ...". Hex rows ("00: 86 80 ...") don't match.
+    _LSPCI_HEX_HEADER_RE = re.compile(
+        r"^((?:[0-9a-fA-F]{4}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])\s"
+    )
+
+    def _split_lspci_hex_dump(self, lspci_hex: str) -> Dict[str, str]:
+        """Split a full ``lspci -x``/``lspci -xxxx`` dump into one dump per device.
+
+        Parameters
+        ----------
+        lspci_hex : str
+            Output of ``lspci -x`` or ``lspci -xxxx`` for all devices.
+
+        Returns
+        -------
+        Dict[str, str]
+            Mapping of domain-qualified BDF to that device's hex dump.
+        """
+        dumps: Dict[str, List[str]] = {}
+        current: Optional[List[str]] = None
+        for line in lspci_hex.splitlines():
+            header = self._LSPCI_HEX_HEADER_RE.match(line)
+            if header:
+                bdf = header.group(1)
+                # lspci omits the domain on systems that only have domain 0000.
+                if bdf.count(":") == 1:
+                    bdf = f"0000:{bdf}"
+                current = dumps.setdefault(bdf.lower(), [])
+            elif current is not None:
+                current.append(line)
+        return {bdf: "\n".join(lines) for bdf, lines in dumps.items()}
+
+    def _get_other_cfg_space(
+        self,
+        bdfs: List[str],
+        already_collected: Set[str],
+        lspci_hex: Optional[str],
+        sudo: bool,
+        extended: bool = False,
+    ) -> Dict[str, PcieCfgSpace]:
+        """Collect config space for devices not already collected on the GPU path.
+
+        Config space is parsed from the full lspci hex dump when the device is
+        in it, so no extra command is run per device. A per-device lspci call
+        is only made for devices missing from the dump.
+
+        Parameters
+        ----------
+        bdfs : List[str]
+            Domain-qualified BDFs to collect.
+        already_collected : Set[str]
+            BDFs already collected on the AMD path (e.g. root ports and
+            switches upstream of the GPUs). These are skipped so they are not
+            collected or reported twice.
+        lspci_hex : Optional[str]
+            Full ``lspci -x``/``lspci -xxxx`` dump, or None if it failed.
+        sudo : bool
+            Whether per-device fallback reads use sudo.
+
+        Returns
+        -------
+        Dict[str, PcieCfgSpace]
+            Config space per BDF. Devices whose config space could not be read
+            are left out.
+        """
+        dump_by_bdf = self._split_lspci_hex_dump(lspci_hex) if lspci_hex else {}
+        cfg_spaces: Dict[str, PcieCfgSpace] = {}
+        for bdf in bdfs:
+            if bdf in already_collected:
+                continue
+            hex_data_raw = dump_by_bdf.get(bdf.lower())
+            if hex_data_raw is None:
+                hex_data_raw = self.show_lspci_hex(bdf, sudo=sudo, extended=extended)
+            if hex_data_raw is None:
+                self._log_event(
+                    category=EventCategory.IO,
+                    description="Failed to get hex data for BDF.",
+                    data={"bdf": bdf},
+                    priority=EventPriority.ERROR,
+                )
+                continue
+            cfg_space = self._cfg_space_from_hex(hex_data_raw, bdf)
+            if cfg_space is not None:
+                cfg_spaces[bdf] = cfg_space
+        return cfg_spaces
+
+    def _get_gpu_vf_bdfs_esxi(
+        self, pf_devid: Optional[int], vf_devid: Optional[int]
+    ) -> Tuple[List[str], List[str]]:
+        """Return (pf_bdfs, vf_bdfs) for the GPUs on an ESXi host via esxcli.
+
+        ESXi busybox lspci has no device filter, so GPU/VF BDFs are resolved from
+        ``esxcli hardware pci list`` by matching the expected PF/VF device IDs
+        (``pf_devid`` / ``vf_devid``, from the collector args). Each device block
+        starts with a bare BDF line followed by indented fields incl. "Device ID".
+        """
+        pf_bdfs: List[str] = []
+        vf_bdfs: List[str] = []
+        if pf_devid is None and vf_devid is None:
+            return pf_bdfs, vf_bdfs
+
+        out = self._run_os_cmd("esxcli hardware pci list", sudo=False)
+        if not out:
+            return pf_bdfs, vf_bdfs
+
+        current_bdf: Optional[str] = None
+        for line in out.splitlines():
+            stripped = line.strip()
+            if self._BDF_LINE.match(stripped) and ":" in stripped and " " not in stripped:
+                # Bare BDF header line (anchors the block).
+                current_bdf = stripped
+            elif current_bdf and stripped.lower().startswith("device id:"):
+                # Compare by integer value so case ("0x744C") and zero-padding
+                # ("0x0000744c") both match the expected device ID.
+                raw = stripped.split(":", 1)[1].strip()
+                try:
+                    devid = int(raw, 16)
+                except ValueError:
+                    continue
+                if pf_devid is not None and devid == pf_devid:
+                    pf_bdfs.append(current_bdf)
+                elif vf_devid is not None and devid == vf_devid:
+                    vf_bdfs.append(current_bdf)
+        return pf_bdfs, vf_bdfs
+
+    def _get_all_cfg_space_esxi(self) -> Dict[str, str]:
+        """Return {bdf: hex_dump_text} for every device from a single ``lspci -e``.
+
+        ESXi has no per-device dump; ``lspci -e`` emits the full extended (4096-byte)
+        config space for all devices in one blob. Each device section starts with a
+        header line "<bdf> <description>" followed by "NN: .." hex lines.
+        """
+        blob = self._run_os_cmd("lspci -e", sudo=False)
+        if not blob:
+            return {}
+        self.result.artifacts.append(TextFileArtifact(filename="lspci_e.txt", contents=blob))
+        sections: Dict[str, List[str]] = {}
+        current_bdf: Optional[str] = None
+        for line in blob.splitlines():
+            header = self._BDF_LINE.match(line)
+            if header and " " in line:
+                # Device header line: "<bdf> <description>".
+                current_bdf = line.split(" ", 1)[0]
+                sections[current_bdf] = []
+            elif current_bdf is not None:
+                sections[current_bdf].append(line)
+        return {bdf: "\n".join(lines) for bdf, lines in sections.items()}
+
+    def _get_pcie_data_esxi(
+        self, pf_devid: Optional[int], vf_devid: Optional[int]
+    ) -> Optional[PcieDataModel]:
+        """Collect GPU + VF PCIe config space on ESXi.
+
+        ESXi busybox lspci lacks ``-s`` (per-device) and ``-PP`` (bus-path), so dump
+        all extended config space once via ``lspci -e``, split it by BDF, and select the
+        GPU/VF BDFs resolved from esxcli (matching ``pf_devid`` / ``vf_devid`` from the
+        collector args). Upstream-bridge traversal is not available on ESXi and is
+        intentionally skipped (GPU + VF only).
+        """
+        pf_bdfs, vf_bdfs = self._get_gpu_vf_bdfs_esxi(pf_devid, vf_devid)
+        if not pf_bdfs and not vf_bdfs:
+            self._log_event(
+                category=EventCategory.IO,
+                description="No GPU/VF BDFs found on ESXi host for this SKU.",
+                data={"devid_ep": pf_devid, "devid_ep_vf": vf_devid},
+                priority=EventPriority.WARNING,
+            )
+            return None
+
+        cfg_by_bdf = self._get_all_cfg_space_esxi()
+        if not cfg_by_bdf:
+            self.result.status = ExecutionStatus.ERROR
+            return None
+
+        self._log_event(
+            category=EventCategory.IO,
+            description=(
+                "Upstream-bridge PCIe collection is not supported on ESXi; "
+                "collecting GPU + VF only."
+            ),
+            priority=EventPriority.INFO,
+        )
+
+        try:
+            pcie_cfg_dict: Dict[str, PcieCfgSpace] = {}
+            for bdf in pf_bdfs:
+                if bdf in cfg_by_bdf:
+                    cfg_space = self._cfg_space_from_hex(cfg_by_bdf[bdf], bdf)
+                    if cfg_space is not None:
+                        pcie_cfg_dict[bdf] = cfg_space
+            vf_pcie_cfg_data: Dict[str, PcieCfgSpace] = {}
+            for bdf in vf_bdfs:
+                if bdf in cfg_by_bdf:
+                    cfg_space = self._cfg_space_from_hex(cfg_by_bdf[bdf], bdf)
+                    if cfg_space is not None:
+                        vf_pcie_cfg_data[bdf] = cfg_space
+            pcie_data = PcieDataModel(
+                pcie_cfg_space=pcie_cfg_dict,
+                vf_pcie_cfg_space=vf_pcie_cfg_data,
+            )
+        except ValidationError as e:
+            self._log_event(
+                category=EventCategory.OS,
+                description="Failed to build model for PCIe data",
+                data=get_exception_details(e),
+                priority=EventPriority.ERROR,
+            )
+            self.result.status = ExecutionStatus.ERROR
+            return None
+        return pcie_data
+
     def _get_pcie_data(
-        self, upstream_steps_to_collect: Optional[int] = None
+        self,
+        upstream_steps_to_collect: Optional[int] = None,
+        pf_devid: Optional[int] = None,
+        vf_devid: Optional[int] = None,
+        collect_all_devices: bool = False,
+        collect_extended_config: bool = False,
     ) -> Optional[PcieDataModel]:
         """Will return all PCIe data in a PcieDataModel object.
+
+        Parameters
+        ----------
+        upstream_steps_to_collect : Optional[int]
+            Number of upstream devices to collect config space for, by default None
+        pf_devid : Optional[int]
+            Expected GPU PF device ID, used for ESXi BDF resolution, by default None
+        vf_devid : Optional[int]
+            Expected GPU VF device ID, used for ESXi BDF resolution, by default None
+        collect_all_devices : bool
+            When True, also collect config space for all other PCI devices into
+            ``other_pcie_cfg_space``, by default False. Not supported on ESXi.
+        collect_extended_config : bool
+            When True, read 4096-byte config space with lspci -xxxx, by default False.
 
         Returns
         -------
         Optional[PcieDataModel]
             The data in a PcieDataModel object or None on failure
         """
+        if self.system_info.os_family == OSFamily.ESXI:
+            if collect_all_devices:
+                self._log_event(
+                    category=EventCategory.RUNTIME,
+                    description="collect_all_devices is not supported on ESXi, collecting GPU + VF only",
+                    priority=EventPriority.WARNING,
+                )
+            return self._get_pcie_data_esxi(pf_devid, vf_devid)
+
         minimum_system_interaction_level_required_for_sudo = SystemInteractionLevel.INTERACTIVE
 
         try:
@@ -640,6 +978,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
                     device_id=dev_id,
                     upstream_steps_from_gpu=upstream_steps_to_collect,
                     sudo=use_sudo,
+                    extended=collect_extended_config,
                 )
                 if cfg_space:
                     pcie_cfg_dict.update(cfg_space)
@@ -651,11 +990,28 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
                     device_id=dev_id_vf,
                     upstream_steps_from_gpu=0,
                     sudo=use_sudo,
+                    extended=collect_extended_config,
                 )
                 if vf_cfg_space:
                     vf_pcie_cfg_data.update(vf_cfg_space)
 
-            lspci_hex = self.show_lspci_hex(sudo=use_sudo)
+            lspci_hex = self.show_lspci_hex(sudo=use_sudo, extended=collect_extended_config)
+
+            # Optionally collect config space for all other PCI devices.
+            # Stays None when not requested or when enumeration fails, so the
+            # analyzer can tell "not collected" apart from "none found".
+            other_pcie_cfg_data: Optional[Dict[str, PcieCfgSpace]] = None
+            if collect_all_devices:
+                other_bdfs = self._detect_other_devices()
+                if other_bdfs is not None:
+                    other_pcie_cfg_data = self._get_other_cfg_space(
+                        other_bdfs,
+                        already_collected=set(pcie_cfg_dict) | set(vf_pcie_cfg_data),
+                        lspci_hex=lspci_hex,
+                        sudo=use_sudo,
+                        extended=collect_extended_config,
+                    )
+
             lspci_verbose = self.show_lspci_verbose(sudo=use_sudo)
             lspci_verbose_tree = self.show_lspci_verbose_tree(sudo=use_sudo)
             lspci_path = self.show_lspci_path(sudo=use_sudo)
@@ -670,6 +1026,7 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
             pcie_data = PcieDataModel(
                 pcie_cfg_space=pcie_cfg_dict,
                 vf_pcie_cfg_space=vf_pcie_cfg_data,
+                other_pcie_cfg_space=other_pcie_cfg_data,
             )
         except ValidationError as e:
             self._log_event(
@@ -701,25 +1058,68 @@ class PcieCollector(InBandDataCollector[PcieDataModel, None]):
         ecap = self.extended_cap_finder(hex_dump, 0x100)
         return cap, ecap
 
+    def _collect_pcitool_tree(self) -> None:
+        """Save the pcitool device tree when the tool is installed.
+
+        Returns:
+            None
+        """
+        if self.system_info.os_family != OSFamily.LINUX:
+            return
+        for sudo in (True, False):
+            res = self._run_sut_cmd(self.CMD_PCITOOL_TREE, sudo=sudo)
+            stdout = res.stdout if isinstance(res.stdout, str) else ""
+            if res.exit_code == 0 and stdout.strip():
+                self.result.artifacts.append(
+                    TextFileArtifact(filename="pcitool_tree.txt", contents=stdout)
+                )
+                self._log_event(
+                    category=EventCategory.IO,
+                    description="Collected pcitool device tree",
+                    priority=EventPriority.INFO,
+                )
+                return
+        self._log_event(
+            category=EventCategory.IO,
+            description="pcitool is not available",
+            priority=EventPriority.INFO,
+        )
+
     def collect_data(
-        self, args=None, upstream_steps_to_collect: Optional[int] = None, **kwargs
+        self,
+        args: Optional[PcieCollectorArgs] = None,
     ) -> Tuple[TaskResult, Optional[PcieDataModel]]:
         """Read PCIe data.
 
         Args:
-            args: Optional collector arguments (not used)
-            upstream_steps_to_collect: Number of upstream devices to collect
-            **kwargs: Additional keyword arguments
+            args: Optional collector arguments. Defaults to PcieCollectorArgs(),
+                which collects the full upstream path of AMD devices only.
+                devid_ep / devid_ep_vf are used for ESXi GPU BDF resolution.
 
         Returns:
             Tuple[TaskResult, Optional[PcieDataModel]]: tuple containing the result of the task and the PCIe data if available
         """
-        pcie_data = self._get_pcie_data(upstream_steps_to_collect)
+        if args is None:
+            args = PcieCollectorArgs()
+
+        pcie_data = self._get_pcie_data(
+            args.upstream_steps_to_collect,
+            args.devid_ep,
+            args.devid_ep_vf,
+            collect_all_devices=args.collect_all_devices,
+            collect_extended_config=args.collect_extended_config,
+        )
+        self._collect_pcitool_tree()
         if pcie_data:
             self._log_event(
                 category=EventCategory.IO,
                 description="PCIe Data read from GPUs",
-                data={"bdf_count": len(pcie_data.pcie_cfg_space.keys())},
+                data={
+                    "bdf_count": len(pcie_data.pcie_cfg_space.keys()),
+                    "other_bdf_count": (
+                        len(pcie_data.other_pcie_cfg_space) if pcie_data.other_pcie_cfg_space else 0
+                    ),
+                },
                 priority=EventPriority.INFO,
             )
         return self.result, pcie_data

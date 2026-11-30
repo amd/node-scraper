@@ -1,0 +1,33 @@
+{
+  "global_args": {},
+  "plugins": {
+    "DmesgPlugin": {
+      "collection": true,
+      "analysis": true,
+      "system_interaction_level": "INTERACTIVE",
+      "data": null,
+      "collection_args": {
+        "html_view": false,
+        "collect_rotated_logs": false,
+        "skip_sudo": false,
+        "log_dmesg_data": true
+      },
+      "analysis_args": {
+        "analysis_range_start": null,
+        "analysis_range_end": null,
+        "check_unknown_dmesg_errors": true,
+        "exclude_category": null,
+        "interval_to_collapse_event": 60,
+        "num_timestamps": 3,
+        "error_regex": null,
+        "priority_override_rules": null,
+        "mce_threshold": null,
+        "ignore_match_rules": null
+      }
+    }
+  },
+  "result_collators": {},
+  "post_action_plugins": [],
+  "name": "plugin_config",
+  "desc": "Auto generated config"
+}

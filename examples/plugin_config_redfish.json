@@ -1,0 +1,61 @@
+{
+  "name": "Redfish BMC plugins",
+  "desc": "Endpoint, inventory, event log, and OEM diagnostic logs on the direct Redfish connection.",
+  "global_args": {},
+  "plugins": {
+    "RedfishEndpointPlugin": {
+      "collection_args": {
+        "uris": [
+          "/redfish/v1/",
+          "/redfish/v1/Systems/1",
+          "/redfish/v1/Chassis/1/Power"
+        ]
+      },
+      "analysis_args": {
+        "checks": {
+          "/redfish/v1/Systems/1": {
+            "PowerState": "On",
+            "Status/Health": { "anyOf": ["OK", "Warning"] }
+          },
+          "/redfish/v1/Chassis/1/Power": {
+            "PowerControl/0/PowerConsumedWatts": { "max": 1000 }
+          }
+        }
+      }
+    },
+    "RedfishInventoryPlugin": {
+      "collection_args": {
+        "profile": "all",
+        "max_pages": 1,
+        "enabled": {
+          "metrics": false
+        }
+      },
+      "analysis_args": {
+        "compare_firmware": true
+      }
+    },
+    "RedfishEventLogPlugin": {
+      "collection_args": {
+        "log_service_path": "redfish/v1/Systems/1/LogServices/EventLog",
+        "max_entries": 500,
+        "max_pages": 100
+      },
+      "analysis_args": {
+        "since": "2026-01-01T00:00:00Z"
+      }
+    },
+    "RedfishOemDiagPlugin": {
+      "collection_args": {
+        "log_service_path": "redfish/v1/Systems/1/LogServices/DiagLogs",
+        "oem_diagnostic_types_allowable": ["JournalControl", "AllLogs"],
+        "oem_diagnostic_types": ["JournalControl", "AllLogs"],
+        "task_timeout_s": 600
+      },
+      "analysis_args": {
+        "require_all_success": false
+      }
+    }
+  },
+  "result_collators": {}
+}

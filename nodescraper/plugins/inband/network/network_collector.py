@@ -56,12 +56,15 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
 
     DATA_MODEL = NetworkDataModel
     CMD_ADDR = "ip addr show"
+    CMD_LINK = "ip link show"
     CMD_ROUTE = "ip route show"
     CMD_RULE = "ip rule show"
     CMD_NEIGHBOR = "ip neighbor show"
     CMD_ETHTOOL_TEMPLATE = "ethtool {interface}"
     CMD_ETHTOOL_S_TEMPLATE = "ethtool -S {interface}"
     CMD_ETHTOOL_I_TEMPLATE = "ethtool -i {interface}"
+    CMD_ETHTOOL_M_TEMPLATE = "ethtool -m {interface}"
+    CMD_ETHTOOL_G_TEMPLATE = "ethtool -g {interface}"
     CMD_PING = "ping"
     CMD_WGET = "wget"
     CMD_CURL = "curl"
@@ -450,6 +453,24 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
 
         return ethtool_info
 
+    def _parse_ethtool_driver_info(self, info: EthtoolInfo, output: str) -> None:
+        """Merge ``ethtool -i`` identity and firmware fields into an interface model."""
+        for line in output.splitlines():
+            if ":" not in line:
+                continue
+            key, value = (part.strip() for part in line.split(":", 1))
+            if not key or not value:
+                continue
+            info.settings[key] = value
+            normalized_key = key.lower().replace("-", "_").replace(" ", "_")
+            if normalized_key == "driver":
+                info.driver = value
+            elif normalized_key in {"bus_info", "bus"}:
+                info.bus_info = value
+            elif normalized_key in {"firmware_version", "firmware"}:
+                firmware_match = re.search(r"\d+(?:\.\d+){2,}", value)
+                info.firmware_version = firmware_match.group(0) if firmware_match else value
+
     def _parse_ethtool_statistics(self, output: str, interface: str) -> Dict[str, str]:
         """Parse 'ethtool -S <interface>' output into a key-value dictionary.
 
@@ -512,6 +533,7 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
                 self._log_event(
                     category=EventCategory.NETWORK,
                     description=f"Collected ethtool info for interface: {iface.name}",
+                    data={"interface": iface.name, "speed": ethtool_info.speed},
                     priority=EventPriority.INFO,
                 )
             else:
@@ -522,7 +544,80 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
                     priority=EventPriority.WARNING,
                 )
 
+            if iface.name == "lo" or any(flag.upper() == "LOOPBACK" for flag in iface.flags):
+                continue
+
+            # ``ethtool <interface>`` does not include firmware identity on all
+            # drivers, so always retain the separate ``ethtool -i`` response.
+            res_driver = self._run_sut_cmd(
+                self.CMD_ETHTOOL_I_TEMPLATE.format(interface=iface.name), sudo=True
+            )
+            if res_driver.exit_code == 0:
+                ethtool_info = ethtool_data.get(
+                    iface.name, EthtoolInfo(interface=iface.name, raw_output="")
+                )
+                self._parse_ethtool_driver_info(ethtool_info, res_driver.stdout)
+                ethtool_data[iface.name] = ethtool_info
+                self._log_event(
+                    category=EventCategory.NETWORK,
+                    description=(
+                        f"Collected ethtool -i driver info for interface: " f"{iface.name}"
+                    ),
+                    priority=EventPriority.INFO,
+                )
+            else:
+                self._log_event(
+                    category=EventCategory.NETWORK,
+                    description=(
+                        f"Error collecting ethtool -i driver info for interface: " f"{iface.name}"
+                    ),
+                    data={
+                        "command": res_driver.command,
+                        "exit_code": res_driver.exit_code,
+                        "stderr": res_driver.stderr,
+                    },
+                    priority=EventPriority.WARNING,
+                )
+
+            module_eeprom = self._read_optional_ethtool(
+                iface.name, self.CMD_ETHTOOL_M_TEMPLATE.format(interface=iface.name), "-m"
+            )
+            ring_parameters = self._read_optional_ethtool(
+                iface.name, self.CMD_ETHTOOL_G_TEMPLATE.format(interface=iface.name), "-g"
+            )
+            if module_eeprom or ring_parameters:
+                ethtool_info = ethtool_data.get(
+                    iface.name, EthtoolInfo(interface=iface.name, raw_output="")
+                )
+                if module_eeprom:
+                    ethtool_info.module_eeprom = module_eeprom
+                if ring_parameters:
+                    ethtool_info.ring_parameters = ring_parameters
+                ethtool_data[iface.name] = ethtool_info
+
         return ethtool_data, skipped
+
+    def _read_optional_ethtool(self, interface: str, command: str, label: str) -> Optional[str]:
+        """Run an ethtool read that is allowed to fail.
+
+        Args:
+            interface: Interface name.
+            command: Full ethtool command.
+            label: Short flag name used in the warning.
+
+        Returns:
+            Command stdout, or None when the command fails or returns no data.
+        """
+        res = self._run_sut_cmd(command, sudo=True)
+        if res.exit_code == 0 and (res.stdout or "").strip():
+            return res.stdout
+        self._log_event(
+            category=EventCategory.NETWORK,
+            description=f"ethtool {label} unavailable for interface: {interface}",
+            data={"command": res.command, "exit_code": res.exit_code, "stderr": res.stderr},
+            priority=EventPriority.WARNING,
+        )
+        return None
 
     def _collect_ethtool_statistic(self, netdev: str, driver: str) -> Optional[EthtoolStatistics]:
         """Run `ethtool -S` for netdev and attach vendor-parsed stats.
@@ -759,6 +854,7 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
         ethtool_netdevs: List[str] = []
         ethtool_statistics: List[EthtoolStatistics] = []
         skipped_devices: set[str] = set()
+        ip_link: Optional[str] = None
 
         # Compile device-exclusion regex patterns (netdevs matching any pattern are skipped)
         compiled_exclusions = [
@@ -788,6 +884,12 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
             self._log_event(
                 category=EventCategory.NETWORK,
                 description=f"Collected {len(interfaces)} network interfaces",
+                data={
+                    "interfaces": [
+                        {"name": iface.name, "state": iface.state, "mtu": iface.mtu}
+                        for iface in interfaces
+                    ]
+                },
                 priority=EventPriority.INFO,
             )
         else:
@@ -818,6 +920,22 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
                 ethtool_stat_skipped,
             ) = self._collect_ethtool_statistics(interfaces, compiled_exclusions)
             skipped_devices |= ethtool_stat_skipped
+
+        res_link = self._run_sut_cmd(self.CMD_LINK)
+        if res_link.exit_code == 0 and (res_link.stdout or "").strip():
+            ip_link = res_link.stdout
+            self._log_event(
+                category=EventCategory.NETWORK,
+                description="Collected ip link show",
+                priority=EventPriority.INFO,
+            )
+        else:
+            self._log_event(
+                category=EventCategory.NETWORK,
+                description="Error collecting ip link show",
+                data={"command": res_link.command, "exit_code": res_link.exit_code},
+                priority=EventPriority.WARNING,
+            )
 
         # Collect routing table
         res_route = self._run_sut_cmd(self.CMD_ROUTE)
@@ -885,6 +1003,7 @@ class NetworkCollector(InBandDataCollector[NetworkDataModel, NetworkCollectorArg
             ethtool_info=ethtool_data,
             ethtool_netdevs=ethtool_netdevs,
             ethtool_statistics=ethtool_statistics,
+            ip_link=ip_link,
             accessible=network_accessible,
         )
         self.result.status = ExecutionStatus.OK

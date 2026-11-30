@@ -25,6 +25,8 @@
 ###############################################################################
 from typing import Optional
 
+from pydantic import Field
+
 from nodescraper.models import DataModel
 
 
@@ -40,3 +42,7 @@ class SysctlDataModel(DataModel):
     vm_dirty_ratio: Optional[int] = None
     vm_dirty_writeback_centisecs: Optional[int] = None
     kernel_numa_balancing: Optional[int] = None
+    settings: dict[str, str] = Field(
+        default_factory=dict,
+        description="Every setting read from sysctl -a, keyed by the sysctl name.",
+    )

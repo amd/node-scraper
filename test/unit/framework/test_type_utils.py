@@ -33,6 +33,7 @@ T = TypeVar("T")
 
 
 class TestGenericBase(Generic[T]):
+    __test__ = False  # Tells pytest to ignore this class
 
     def __init__(self, generic_type: T):
         self.generic_type = generic_type
@@ -42,6 +43,8 @@ class TestGenericBase(Generic[T]):
 
 
 class TestGenericImpl(TestGenericBase[str]):
+    __test__ = False  # Tells pytest to ignore this class
+
     pass
 
 
@@ -50,10 +53,14 @@ class WiringMixin:
 
 
 class TestMixinFirstImpl(WiringMixin, TestGenericBase[str]):
+    __test__ = False  # Tells pytest to ignore this class
+
     pass
 
 
 class TestModel(BaseModel):
+    __test__ = False  # Tells pytest to ignore this class
+
     str_attr: str
     int_attr: int
     list_attr: list[str]
@@ -105,3 +112,55 @@ def test_model_types():
     assert res["optional_attr"] == TypeData(
         type_classes=[TypeClass(type_class=str, inner_type=None)], required=False
     )
+
+
+def test_process_type_strips_annotated():
+    """Baseline: a top level Annotated type is unwrapped to its underlying type."""
+    from typing import Annotated
+
+    assert TypeUtils.process_type(Annotated[int, "meta"]) == [
+        TypeClass(type_class=int, inner_type=None)
+    ]
+
+
+def test_process_type_strips_annotated_inside_optional():
+    """An Annotated type nested in a Union must still resolve to its underlying type."""
+    from typing import Annotated
+
+    assert TypeUtils.process_type(Optional[Annotated[int, "meta"]]) == [
+        TypeClass(type_class=int, inner_type=None)
+    ]
+
+
+class _FilterModel(BaseModel):
+    host: str = "h"
+    port: int = 22
+
+
+def test_filter_to_model_fields_drops_keys_that_are_not_model_fields():
+    data = {"host": "a", "port": 2, "other": "x"}
+
+    assert TypeUtils.filter_to_model_fields(_FilterModel, data) == {"host": "a", "port": 2}
+
+
+def test_filter_to_model_fields_accepts_a_model_instance():
+    assert TypeUtils.filter_to_model_fields(_FilterModel(), {"port": 1, "nope": 2}) == {"port": 1}
+
+
+def test_filter_to_model_fields_does_not_modify_its_input_and_handles_empty():
+    data = {"host": "a", "other": "x"}
+
+    TypeUtils.filter_to_model_fields(_FilterModel, data)
+
+    assert data == {"host": "a", "other": "x"}
+    assert TypeUtils.filter_to_model_fields(_FilterModel, {}) == {}
+
+
+def test_filter_to_model_fields_result_validates_against_a_model_that_forbids_extra():
+    from pydantic import ConfigDict
+
+    class Strict(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        host: str
+
+    Strict.model_validate(TypeUtils.filter_to_model_fields(Strict, {"host": "a", "other": 1}))

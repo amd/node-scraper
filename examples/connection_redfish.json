@@ -1,0 +1,13 @@
+{
+  "RedfishConnectionManager": {
+    "host": "bmc.example.com",
+    "port": 443,
+    "username": "admin",
+    "password": "placeholder",
+    "use_https": true,
+    "verify_ssl": false,
+    "timeout_seconds": 30,
+    "use_session_auth": true,
+    "api_root": "redfish/v1"
+  }
+}

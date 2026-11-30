@@ -1,0 +1,16 @@
+{
+  "AmcInBandConnectionManager": {
+    "bmc_ssh": {
+      "hostname": "bmc.example.com",
+      "port": 22,
+      "username": "admin",
+      "password": "placeholder"
+    },
+    "amc_host": "192.168.31.1",
+    "amc_port": 22,
+    "amc_username": "admin",
+    "amc_key_filename": "/path/to/private/key",
+    "channel_mode": "direct-tcpip",
+    "channel_timeout": 15
+  }
+}
