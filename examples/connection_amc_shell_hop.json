@@ -4,7 +4,8 @@
       "hostname": "bmc.example.com",
       "port": 22,
       "username": "admin",
-      "key_filename": "/path/to/bmc/private/key"
+      "key_filename": "/path/to/bmc/private/key",
+      "allow_unknown_hosts": true
     },
     "amc_host": "192.168.31.1",
     "amc_port": 22,

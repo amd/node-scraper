@@ -3,12 +3,59 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel
 
-from nodescraper.enums import ExecutionStatus, OSFamily
+from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus, OSFamily
 from nodescraper.enums.systeminteraction import SystemInteractionLevel
 from nodescraper.plugins.inband.amdsmi.amdsmi_flavor_collector import (
     AmdSmiFlavorCollector,
 )
 from nodescraper.plugins.inband.amdsmi.amdsmidata_host import HostDriverAmdSmiVersion
+
+AMD_SMI_LIST_GPU_AND_AI_NIC = """[
+    {
+        "gpu": 0,
+        "bdf": "0001:01:00.0",
+        "uuid": "0c0075c1-0000-1000-80e8-e4220099aed8",
+        "kfd_id": 56179,
+        "node_id": 2,
+        "partition_id": 0
+    },
+    {
+        "gpu": 1,
+        "bdf": "0002:01:00.0",
+        "uuid": "1f0075c1-0000-1000-808a-7f8df162a95c",
+        "kfd_id": 9367,
+        "node_id": 3,
+        "partition_id": 0
+    },
+    {
+        "gpu": 2,
+        "bdf": "0003:01:00.0",
+        "uuid": "f80075c1-0000-1000-8083-c5f4c0dc7a3a",
+        "kfd_id": 45514,
+        "node_id": 4,
+        "partition_id": 0
+    },
+    {
+        "gpu": 3,
+        "bdf": "0004:01:00.0",
+        "uuid": "970075c1-0000-1000-8091-b8e03c18a210",
+        "kfd_id": 39772,
+        "node_id": 5,
+        "partition_id": 0
+    }
+]
+[
+    {
+        "ai_nic": 0,
+        "bdf": "0000:01:00.0",
+        "permanent_address": "00:00:00:00:00:01",
+        "product_name": "N/A",
+        "part_number": "N/A",
+        "serial_number": "N/A",
+        "vendor_name": "AMD Pensando Systems, Inc."
+    }
+]
+"""
 
 
 class _Tiny(BaseModel):
@@ -211,3 +258,61 @@ def test_collect_data_no_driver_not_ran(collector):
     result, data = collector.collect_data()
     assert result.status == ExecutionStatus.NOT_RAN
     assert data is None
+
+
+def _parse_error_events(collector):
+    return [
+        e
+        for e in collector.result.events
+        if e.description == "Error parsing command: `list --json` json data"
+    ]
+
+
+def test_get_gpu_list_gpu_and_ai_nic(collector):
+    """get_gpu_list tolerates the concatenated GPU + AI-NIC output."""
+    collector.amd_smi_commands = {"list"}
+    collector._run_amd_smi = MagicMock(return_value=AMD_SMI_LIST_GPU_AND_AI_NIC)
+
+    ret = collector.get_gpu_list()
+    collector.result.finalize()
+
+    assert isinstance(ret, list) and len(ret) == 5
+    assert [row["gpu"] for row in ret if "gpu" in row] == [0, 1, 2, 3]
+    assert collector.result.status == ExecutionStatus.WARNING
+    assert collector.result.events[0].priority == EventPriority.WARNING
+
+
+@pytest.mark.parametrize(
+    "stdout, documents_decoded, reason",
+    [
+        (
+            '{"gpu": 0, "bdf": "0001:01:00.0"}\n[{"ai_nic": 0}]',
+            2,
+            "concatenated JSON documents are not all lists",
+        ),
+        (
+            '[{"gpu": 0, "bdf": "0001:01:00.0"}]\n{"ai_nic": 0}',
+            2,
+            "concatenated JSON documents are not all lists",
+        ),
+        ("amd-smi: unexpected error", 0, "no JSON object/array could be decoded"),
+        ('[{"gpu": 0,\n[{"ai_nic": 0}]', 0, "no JSON object/array could be decoded"),
+    ],
+)
+def test_run_amd_smi_dict_patch_unmergeable_logs_error(
+    collector, stdout, documents_decoded, reason
+):
+    """Mixed dict/list documents or undecodable output -> None plus an ERROR event."""
+    collector._run_amd_smi = MagicMock(return_value=stdout)
+
+    assert collector._run_amd_smi_dict("list") is None
+    collector.result.finalize()
+
+    assert collector.result.status == ExecutionStatus.ERROR
+    events = _parse_error_events(collector)
+    assert len(events) == 1 and len(collector.result.events) == 2
+    event = events[0]
+    assert event.category == EventCategory.APPLICATION.value
+    assert event.priority == EventPriority.ERROR
+    assert event.data["cmd"] == "list --json"
+    assert "exception" in event.data

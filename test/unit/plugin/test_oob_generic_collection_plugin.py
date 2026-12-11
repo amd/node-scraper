@@ -23,9 +23,14 @@
 # SOFTWARE.
 #
 ###############################################################################
+from unittest.mock import MagicMock
+
 from nodescraper.base import InBandDataPlugin, OOBSSHDataPlugin
+from nodescraper.connection.inband.inband import CommandArtifact
 from nodescraper.connection.inband.inbandmanager import InBandConnectionManager
 from nodescraper.connection.redfish import RedfishConnectionManager
+from nodescraper.enums import ExecutionStatus, SystemInteractionLevel
+from nodescraper.models import TaskResult
 from nodescraper.pluginregistry import PluginRegistry
 from nodescraper.plugins.generic_collection import (
     GenericAnalyzer,
@@ -71,3 +76,75 @@ def test_oob_generic_collection_plugin_uses_oob_ssh_base():
     assert OobGenericCollectionPlugin.CONNECTION_TYPE is RedfishConnectionManager
     assert GenericCollectionPlugin.COLLECTOR is OobGenericCollectionPlugin.COLLECTOR
     assert GenericCollectionPlugin.ANALYZER is OobGenericCollectionPlugin.ANALYZER
+
+
+KERNEL_COMMAND = "uname -r"
+SERVICE_COMMAND = "systemctl is-active example.service"
+
+
+def _bmc_connection() -> MagicMock:
+    def run_command(command, sudo=False, timeout=300, strip=True):
+        return CommandArtifact(command=command, stdout="ok", stderr="", exit_code=0)
+
+    bmc_connection = MagicMock()
+    bmc_connection.run_command.side_effect = run_command
+    return bmc_connection
+
+
+def _connected_bmc_manager(bmc_connection: MagicMock) -> MagicMock:
+    connection_manager = MagicMock()
+    connection_manager.connection = bmc_connection
+    connection_manager.result = TaskResult(status=ExecutionStatus.OK)
+    return connection_manager
+
+
+def _commands_sent(bmc_connection: MagicMock) -> list[str]:
+    return [call.kwargs["command"] for call in bmc_connection.run_command.call_args_list]
+
+
+def test_passive_run_sends_only_commands_declared_passive_to_the_bmc(system_info):
+    bmc_connection = _bmc_connection()
+    plugin = OobGenericCollectionPlugin(
+        system_info=system_info, connection_manager=_connected_bmc_manager(bmc_connection)
+    )
+
+    plugin_result = plugin.run(
+        collection_args={
+            "commands": [
+                {
+                    "name": "kernel_release",
+                    "command": KERNEL_COMMAND,
+                    "required_interaction_level": "PASSIVE",
+                },
+                {"name": "service_state", "command": SERVICE_COMMAND},
+            ]
+        },
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        analysis=False,
+    )
+
+    assert plugin_result.status == ExecutionStatus.WARNING
+    assert _commands_sent(bmc_connection) == [KERNEL_COMMAND]
+    assert plugin.collection_result.message.startswith(
+        "Generic collection: 1/2 commands succeeded, 1 skipped"
+    )
+
+
+def test_interactive_run_sends_every_command_to_the_bmc(system_info):
+    bmc_connection = _bmc_connection()
+    plugin = OobGenericCollectionPlugin(
+        system_info=system_info, connection_manager=_connected_bmc_manager(bmc_connection)
+    )
+
+    plugin_result = plugin.run(
+        collection_args={
+            "commands": [
+                {"name": "kernel_release", "command": KERNEL_COMMAND},
+                {"name": "service_state", "command": SERVICE_COMMAND},
+            ]
+        },
+        analysis=False,
+    )
+
+    assert plugin_result.status == ExecutionStatus.OK
+    assert _commands_sent(bmc_connection) == [KERNEL_COMMAND, SERVICE_COMMAND]

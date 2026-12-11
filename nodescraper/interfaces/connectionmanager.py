@@ -34,7 +34,12 @@ from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, Union
 from pydantic import BaseModel
 
 from nodescraper.constants import DEFAULT_EVENT_REPORTER
-from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
+from nodescraper.enums import (
+    EventCategory,
+    EventPriority,
+    ExecutionStatus,
+    SystemInteractionLevel,
+)
 from nodescraper.models import SystemInfo, TaskResult
 from nodescraper.utils import get_exception_traceback
 
@@ -106,6 +111,8 @@ class ConnectionManager(Task, Generic[TConnection, TConnectArg]):
     TASK_TYPE = "CONNECTION_MANAGER"
 
     CONNECTION_ARGS_MODEL: ClassVar[Optional[type[BaseModel]]]
+
+    system_interaction_level: SystemInteractionLevel = SystemInteractionLevel.INTERACTIVE
 
     def __init__(
         self,

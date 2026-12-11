@@ -32,6 +32,7 @@ import pytest
 from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     AmdSmiDataModel,
     AmdSmiMetric,
+    AmdSmiStatic,
     Fabric,
     FabricInfo,
     MetricBaseBoardTemperature,
@@ -41,12 +42,15 @@ from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     MetricPcie,
     MetricPower,
     StaticAsic,
+    StaticBus,
+    StaticCacheInfoItem,
     StaticClockData,
     StaticFrequencyLevels,
     StaticLimit,
     ValueUnit,
     gpu_architecture,
 )
+from nodescraper.plugins.inband.amdsmi.amdsmidata_guest import GuestStaticBus
 from nodescraper.plugins.inband.amdsmi.amdsmidata_host import HostDriverStaticAsic
 
 DUMMY_STATIC_ASIC: dict[str, Any] = {
@@ -69,6 +73,25 @@ DUMMY_STATIC_BUS: dict[str, Any] = {
     "max_pcie_speed": {"value": 32, "unit": "GT/s"},
     "pcie_interface_version": "Gen 5",
     "slot_type": "OAM",
+}
+
+# One ``cache_info`` entry shaped like amd-smi 27.2.0 static JSON (synthetic values).
+DUMMY_STATIC_CACHE_ENTRY: dict[str, Any] = {
+    "cache": 0,
+    "cache_acronym": "L1D",
+    "cache_properties": ["DATA_CACHE", "SIMD_CACHE"],
+    "cache_size": {"value": 32, "unit": "KB"},
+    "cache_level": 1,
+    "max_num_cu_shared": 1,
+    "num_cache_instance": 256,
+    "total_cache_size": {"value": 8192, "unit": "KB"},
+}
+
+# Same entry as emitted by older amd-smi builds (no cache_acronym / total_cache_size).
+DUMMY_STATIC_CACHE_ENTRY_LEGACY: dict[str, Any] = {
+    field_name: field_value
+    for field_name, field_value in DUMMY_STATIC_CACHE_ENTRY.items()
+    if field_name not in ("cache_acronym", "total_cache_size")
 }
 
 DUMMY_STATIC_BOARD: dict[str, str] = {
@@ -427,6 +450,130 @@ def test_static_clock_frequency_levels_json():
     assert clock.frequency_levels.Level_0.value == 500
     assert clock.frequency_levels.Level_1 is not None
     assert clock.frequency_levels.Level_1.value == 900
+
+
+def test_static_bus_pcie_levels_na():
+    """Bare-metal amd-smi 27.2.0 emits bus.pcie_levels as 'N/A'; it maps to None."""
+    static = AmdSmiStatic.model_validate(
+        dummy_static_gpu_dict(bus={**DUMMY_STATIC_BUS, "pcie_levels": "N/A"})
+    )
+    assert static.bus.bdf == DUMMY_STATIC_BUS["bdf"]
+    assert static.bus.pcie_levels is None
+
+
+def test_static_bus_pcie_levels_block_kept():
+    """A structured per-link pcie_levels block is accepted and preserved as-is."""
+    block = {"Level 0": "2.5 GT/s", "Level 1": "32 GT/s"}
+    static = AmdSmiStatic.model_validate(
+        dummy_static_gpu_dict(bus={**DUMMY_STATIC_BUS, "pcie_levels": block})
+    )
+    assert static.bus.pcie_levels == block
+
+
+def test_static_bus_without_pcie_levels():
+    """Older static JSON without bus.pcie_levels still validates (field defaults to None)."""
+    assert "pcie_levels" not in DUMMY_STATIC_BUS
+    static = AmdSmiStatic.model_validate(dummy_static_gpu_dict())
+    assert static.bus.bdf == DUMMY_STATIC_BUS["bdf"]
+    assert static.bus.pcie_levels is None
+
+
+def test_static_cache_info_acronym_and_total_size():
+    """amd-smi 27.2.0 cache_info entries with cache_acronym/total_cache_size validate."""
+    static = AmdSmiStatic.model_validate(
+        dummy_static_gpu_dict(cache_info=[dict(DUMMY_STATIC_CACHE_ENTRY)])
+    )
+    assert len(static.cache_info) == 1
+    item = static.cache_info[0]
+    assert item.cache_acronym == "L1D"
+    assert item.total_cache_size == ValueUnit(value=8192, unit="KB")
+    assert item.cache_size == ValueUnit(value=32, unit="KB")
+    assert item.num_cache_instance.value == 256
+
+
+def test_static_cache_info_legacy_entry():
+    """A cache_info entry without the new keys still validates; new fields are None."""
+    static = AmdSmiStatic.model_validate(
+        dummy_static_gpu_dict(cache_info=[dict(DUMMY_STATIC_CACHE_ENTRY_LEGACY)])
+    )
+    item = static.cache_info[0]
+    assert item.cache_acronym is None
+    assert item.total_cache_size is None
+    assert item.cache_size == ValueUnit(value=32, unit="KB")
+
+
+def test_static_cache_info_total_size_na():
+    """'N/A' for cache_acronym and total_cache_size normalizes to None."""
+    item = StaticCacheInfoItem.model_validate(
+        {**DUMMY_STATIC_CACHE_ENTRY, "cache_acronym": "N/A", "total_cache_size": "N/A"}
+    )
+    assert item.cache_acronym is None
+    assert item.total_cache_size is None
+
+
+def test_static_cache_info_keeps_unknown_keys():
+    """Keys a newer amd-smi adds are kept as extras instead of failing validation."""
+    item = StaticCacheInfoItem.model_validate(
+        {**DUMMY_STATIC_CACHE_ENTRY, "dummy_unknown_cache_key": "x"}
+    )
+    assert item.model_extra == {"dummy_unknown_cache_key": "x"}
+    assert item.model_dump()["dummy_unknown_cache_key"] == "x"
+
+
+def test_static_gpu_with_unknown_nested_keys_validates():
+    """Unknown keys inside nested sections (bus, cache_info) no longer reject the GPU row."""
+    static_gpu = AmdSmiStatic.model_validate(
+        dummy_static_gpu_dict(
+            bus={**DUMMY_STATIC_BUS, "dummy_unknown_bus_key": "x"},
+            cache_info=[{**DUMMY_STATIC_CACHE_ENTRY, "dummy_unknown_cache_key": 1}],
+        )
+    )
+    assert static_gpu.bus.model_extra == {"dummy_unknown_bus_key": "x"}
+    assert static_gpu.cache_info[0].model_extra == {"dummy_unknown_cache_key": 1}
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("8192 KB", ValueUnit(value=8192, unit="KB")),
+        (8192, ValueUnit(value=8192, unit="")),
+        ({"value": "N/A", "unit": ""}, None),
+    ],
+)
+def test_static_cache_info_total_size_string_and_number(raw: Any, expected: Optional[ValueUnit]):
+    """total_cache_size coerces 'N KB' strings, bare numbers and N/A value dicts.
+
+    String/number inputs are also handled by ValueUnit's own coercion; the N/A-dict
+    case (and the 'N/A' tests) only pass because of the field-level before-validator.
+    """
+    item = StaticCacheInfoItem.model_validate({**DUMMY_STATIC_CACHE_ENTRY, "total_cache_size": raw})
+    assert item.total_cache_size == expected
+
+
+def test_static_kwargs_constructor_leaves_new_fields_none():
+    """Kwargs construction (legacy AmdSmiCollector path) omits the new fields -> None."""
+    item = StaticCacheInfoItem(**DUMMY_STATIC_CACHE_ENTRY_LEGACY)
+    assert item.cache_acronym is None
+    assert item.total_cache_size is None
+    assert item.cache_size == ValueUnit(value=32, unit="KB")
+
+    bus = StaticBus(**DUMMY_STATIC_BUS)
+    assert bus.bdf == DUMMY_STATIC_BUS["bdf"]
+    assert bus.pcie_levels is None
+
+
+def test_static_cache_info_kwargs_total_size_na():
+    """Kwargs 'N/A' (wrapped to {'value': 'N/A', 'unit': ''} by __init__) becomes None."""
+    item = StaticCacheInfoItem(**DUMMY_STATIC_CACHE_ENTRY_LEGACY, total_cache_size="N/A")
+    assert item.total_cache_size is None
+
+
+def test_guest_static_bus_pcie_levels_list_kept():
+    """GuestStaticBus inherits pcie_levels and keeps a list-shaped per-link block."""
+    levels = [{"link": 0, "speed": "32 GT/s"}, {"link": 1, "speed": "16 GT/s"}]
+    bus = GuestStaticBus.model_validate({**DUMMY_STATIC_BUS, "pcie_levels": levels})
+    assert bus.pcie_levels == levels
+    assert bus.bdf == DUMMY_STATIC_BUS["bdf"]
 
 
 def test_amdsmi_data_model_dummy_metric_round_trip():

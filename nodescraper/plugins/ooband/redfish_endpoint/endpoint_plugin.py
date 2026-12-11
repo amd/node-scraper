@@ -24,7 +24,7 @@
 #
 ###############################################################################
 from nodescraper.base import OOBandDataPlugin
-from nodescraper.connection.redfish import RedfishSshProxyConnectionManager
+from nodescraper.connection.redfish import AmcRedfishSshProxyConnectionManager
 
 from .analyzer_args import RedfishEndpointAnalyzerArgs
 from .collector_args import RedfishEndpointCollectorArgs
@@ -53,8 +53,8 @@ class AmcRedfishEndpointPlugin(RedfishEndpointPlugin):
     """Collect the same Redfish endpoint checks through the BMC SSH proxy.
 
     Pair this with RedfishEndpointPlugin so one run reads the BMC on the direct
-    Redfish connection and the AMC on RedfishSshProxyConnectionManager. collection_args
+    Redfish connection and the AMC on AmcRedfishSshProxyConnectionManager. collection_args
     and analysis_args are the same for both plugins.
     """
 
-    CONNECTION_TYPE = RedfishSshProxyConnectionManager  # type: ignore[assignment]
+    CONNECTION_TYPE = AmcRedfishSshProxyConnectionManager  # type: ignore[assignment]

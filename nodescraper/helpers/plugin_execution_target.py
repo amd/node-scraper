@@ -29,7 +29,10 @@ from typing import Any, Optional, Union
 
 from pydantic import BaseModel
 
-from nodescraper.connection.inband.inbandmanager import InBandConnectionManager
+from nodescraper.connection.inband.inbandmanager import (
+    InBandConnectionManager,
+    resolve_in_band_location,
+)
 from nodescraper.connection.redfish.redfish_manager import RedfishConnectionManager
 from nodescraper.enums import SystemLocation
 from nodescraper.interfaces import ConnectionManager, PluginInterface
@@ -67,13 +70,15 @@ def format_in_band_target_summary(
     connection_configs: Optional[dict[str, Union[dict[str, Any], BaseModel]]] = None,
 ) -> str:
     """Return a short summary of the default in-band execution target."""
-    if system_info.location == SystemLocation.REMOTE:
-        host = _host_from_connection_args((connection_configs or {}).get("InBandConnectionManager"))
+    in_band_args = (connection_configs or {}).get("InBandConnectionManager")
+    if resolve_in_band_location(system_info, in_band_args) == SystemLocation.REMOTE:
+        host = _host_from_connection_args(in_band_args)
         if host:
             return f"In-band default: remote host via SSH ({host})"
         return "In-band default: remote host via SSH"
-    host_name = system_info.name or "local host"
-    return f"In-band default: local host ({host_name})"
+    if system_info.name:
+        return f"In-band default: local host ({system_info.name})"
+    return "In-band default: local host"
 
 
 def format_plugin_execution_target(
@@ -106,14 +111,16 @@ def format_plugin_execution_target(
     if connection_type is InBandConnectionManager or issubclass(
         connection_type, InBandConnectionManager
     ):
-        if system_info.location == SystemLocation.REMOTE:
+        in_band_args = manager_args or configs.get("InBandConnectionManager")
+        if resolve_in_band_location(system_info, in_band_args) == SystemLocation.REMOTE:
             host = _host_from_connection_args(manager_args) or _host_from_connection_args(
                 configs.get("InBandConnectionManager")
             )
             if host:
                 return f"Execution target: remote host via SSH ({host})"
             return "Execution target: remote host via SSH"
-        host_name = system_info.name or "local host"
-        return f"Execution target: local host ({host_name})"
+        if system_info.name:
+            return f"Execution target: local host ({system_info.name})"
+        return "Execution target: local host"
 
     return f"Execution target: {connection_type.__name__}"

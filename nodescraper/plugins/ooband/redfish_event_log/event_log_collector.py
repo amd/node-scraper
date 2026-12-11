@@ -23,9 +23,8 @@
 # SOFTWARE.
 #
 ###############################################################################
-import json
 from datetime import datetime, timezone
-from typing import Any, NamedTuple, Optional
+from typing import Optional
 
 from nodescraper.base import RedfishDataCollector
 from nodescraper.connection.redfish.redfish_clear_log import (
@@ -39,30 +38,12 @@ from nodescraper.enums import (
     SystemInteractionLevel,
 )
 from nodescraper.models import TaskResult
+from nodescraper.plugins.ooband.log_service_entries import read_log_service_entries
 
 from .collector_args import RedfishEventLogCollectorArgs
 from .event_log_data import EventLogEntry, RedfishEventLogDataModel, parse_created
 
 _OLDEST = datetime.min.replace(tzinfo=timezone.utc)
-
-
-class _EntriesRead(NamedTuple):
-    members: list[dict[str, Any]]
-    reported_count: int
-    error: Optional[str]
-    complete: bool
-
-
-def _member_key(member: dict[str, Any]) -> str:
-    key = member.get("@odata.id") or member.get("Id")
-    return str(key) if key else json.dumps(member, sort_keys=True, default=str)
-
-
-def _reported_count(data: dict[str, Any]) -> int:
-    try:
-        return int(data.get("Members@odata.count") or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 class RedfishEventLogCollector(
@@ -87,7 +68,14 @@ class RedfishEventLogCollector(
             args = RedfishEventLogCollectorArgs()
         entries_path = f"{args.log_service_path.rstrip('/')}/Entries"
 
-        read = self._read_entries(entries_path, args.max_pages)
+        read = read_log_service_entries(self._run_redfish_get, entries_path, args.max_pages)
+        for warning in read.warnings:
+            self._log_event(
+                category=EventCategory.RUNTIME,
+                description=warning,
+                priority=EventPriority.WARNING,
+                console_log=True,
+            )
         if read.error is not None:
             self._log_event(
                 category=EventCategory.RUNTIME,
@@ -128,75 +116,6 @@ class RedfishEventLogCollector(
             total_count=total,
             entries=entries,
         )
-
-    def _read_entries(self, entries_path: str, max_pages: int) -> _EntriesRead:
-        """Page through an Entries collection with $skip.
-
-        $skip is used instead of Members@odata.nextLink because some services return the same
-        nextLink on every page, which never terminates.
-
-        Args:
-            entries_path: Redfish path of the Entries collection.
-            max_pages: Maximum number of pages to request.
-
-        Returns:
-            _EntriesRead: Members read, reported count, first-page error (if any), and whether
-            every reported entry was read.
-        """
-        members: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        reported = 0
-        skip = 0
-        for page in range(max_pages):
-            path = entries_path if skip == 0 else f"{entries_path}?$skip={skip}"
-            res = self._run_redfish_get(path)
-            if not res.success or res.data is None:
-                if page == 0:
-                    return _EntriesRead([], 0, res.error or f"HTTP {res.status_code}", False)
-                self._log_event(
-                    category=EventCategory.RUNTIME,
-                    description=f"EventLog page {path} failed: {res.error or res.status_code}",
-                    priority=EventPriority.WARNING,
-                    console_log=True,
-                )
-                return _EntriesRead(members, reported, None, False)
-
-            if page == 0:
-                reported = _reported_count(res.data)
-            page_members = [m for m in res.data.get("Members") or [] if isinstance(m, dict)]
-            new = [m for m in page_members if _member_key(m) not in seen]
-            seen.update(_member_key(m) for m in new)
-            members.extend(new)
-            skip += len(page_members)
-
-            if not new:
-                complete = not reported or len(members) >= reported
-                if not complete:
-                    self._log_event(
-                        category=EventCategory.RUNTIME,
-                        description=(
-                            f"EventLog {entries_path}: page at $skip={skip - len(page_members)} "
-                            f"returned no new entries ({len(members)} of {reported} read)"
-                        ),
-                        priority=EventPriority.WARNING,
-                        console_log=True,
-                    )
-                return _EntriesRead(members, reported, None, complete)
-            if reported and len(members) >= reported:
-                return _EntriesRead(members, reported, None, True)
-            if not reported and "Members@odata.nextLink" not in res.data:
-                return _EntriesRead(members, reported, None, True)
-
-        self._log_event(
-            category=EventCategory.RUNTIME,
-            description=(
-                f"EventLog {entries_path}: stopped after max_pages={max_pages} "
-                f"({len(members)} of {reported or '?'} read)"
-            ),
-            priority=EventPriority.WARNING,
-            console_log=True,
-        )
-        return _EntriesRead(members, reported, None, False)
 
     def _clear_log_service(self, log_service_path: str) -> None:
         """POST LogService.ClearLog to the log service if it advertises the action.

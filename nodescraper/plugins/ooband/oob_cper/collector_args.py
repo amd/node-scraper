@@ -48,11 +48,25 @@ class CperSourceSpec(BaseModel):
         description="Controller that holds the directory: BMC (direct SSH) or AMC (SSH through the BMC)."
     )
     path: str = Field(description="Absolute directory path on the controller.")
+    fallback_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Older absolute directory paths, tried in order when path is missing or holds no "
+            "files to collect. For firmware that moved its CPER store."
+        ),
+    )
 
     @field_validator("name", "path", mode="before")
     @classmethod
     def _strip_text(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("fallback_paths", mode="before")
+    @classmethod
+    def _strip_paths(cls, value: object) -> object:
+        if isinstance(value, list):
+            return [item.strip() if isinstance(item, str) else item for item in value]
+        return value
 
     @model_validator(mode="after")
     def _validate(self) -> "CperSourceSpec":
@@ -60,14 +74,31 @@ class CperSourceSpec(BaseModel):
             raise ValueError("name must be a non-empty folder name without path separators")
         if not self.path.startswith("/"):
             raise ValueError("path must be an absolute path")
+        if any(not p.startswith("/") for p in self.fallback_paths):
+            raise ValueError("fallback_paths must be absolute paths")
+        tried = [p.rstrip("/") or "/" for p in self.search_paths]
+        if len(set(tried)) != len(tried):
+            raise ValueError("path and fallback_paths must not repeat a directory")
         return self
+
+    @property
+    def search_paths(self) -> list[str]:
+        """The main path followed by the fallback paths, in the order they are tried."""
+        return [self.path, *self.fallback_paths]
 
 
 def default_cper_sources() -> list[CperSourceSpec]:
     """CPER locations collected by oob_query (DTB tracelog CPERs are not included)."""
     return [
         CperSourceSpec(name="CPU_CPERs", controller="BMC", path="/var/lib/amd-bmc-ras"),
-        CperSourceSpec(name="NIC_CPERs", controller="BMC", path="/var/cper"),
+        # Newer BMC firmware stores NIC CPERs received over PLDM in /var/lib/pldm-cper. Older
+        # firmware used /var/cper.
+        CperSourceSpec(
+            name="NIC_CPERs",
+            controller="BMC",
+            path="/var/lib/pldm-cper",
+            fallback_paths=["/var/cper"],
+        ),
         # AMC moved its CPER store between PLDM bundles; both are checked, whichever exists is used.
         CperSourceSpec(
             name="amd-amc-ras_var_lib", controller="AMC", path="/var/lib/amd-amc-ras"
@@ -87,8 +118,8 @@ class OobCperCollectorArgs(CollectorArgs):
         default_factory=default_cper_sources,
         description=(
             "Directories to copy CPERs from. Defaults: BMC /var/lib/amd-bmc-ras (CPU_CPERs), "
-            "BMC /var/cper (NIC_CPERs), AMC /var/lib/amd-amc-ras and AMC "
-            "/run/initramfs/cper/amd-amc-ras."
+            "BMC /var/lib/pldm-cper falling back to /var/cper (NIC_CPERs), AMC "
+            "/var/lib/amd-amc-ras and AMC /run/initramfs/cper/amd-amc-ras."
         ),
     )
     cper_files_only: bool = Field(

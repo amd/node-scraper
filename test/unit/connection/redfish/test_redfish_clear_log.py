@@ -23,14 +23,18 @@
 # SOFTWARE.
 #
 ###############################################################################
+import logging
 from unittest.mock import MagicMock
 
+from nodescraper.connection.redfish import RedfishGetResult
 from nodescraper.connection.redfish.redfish_clear_log import (
     ClearLogEndpoint,
     _odata_id_to_path,
     _parse_clear_endpoint,
     clear_redfish_logs,
     discover_clear_log_endpoints,
+    discover_log_services,
+    discover_log_services_with_status,
 )
 from nodescraper.connection.redfish.redfish_connection import RedfishConnectionError
 
@@ -49,6 +53,29 @@ def _err_resp(status: int = 404) -> MagicMock:
     resp.status_code = status
     resp.json.return_value = {}
     return resp
+
+
+def _install_paged_adapter(conn: MagicMock) -> None:
+    def run_get_paged(path, max_pages=200):
+        del max_pages
+        try:
+            response = conn.get_response(path)
+        except RedfishConnectionError as error:
+            return RedfishGetResult(path=str(path), success=False, error=str(error))
+        if not response.ok:
+            return RedfishGetResult(
+                path=str(path),
+                success=False,
+                status_code=response.status_code,
+            )
+        return RedfishGetResult(
+            path=str(path),
+            success=True,
+            data=response.json(),
+            status_code=response.status_code,
+        )
+
+    conn.run_get_paged.side_effect = run_get_paged
 
 
 class TestOdataIdToPath:
@@ -222,6 +249,7 @@ class TestDiscoverClearLogEndpoints:
         conn = MagicMock()
         conn.api_root = api_root
         conn.base_url = base_url
+        _install_paged_adapter(conn)
         return conn
 
     def test_discovers_clear_endpoint(self):
@@ -371,3 +399,198 @@ class TestDiscoverClearLogEndpoints:
         paths = {r.path for r in results}
         assert clear_target_systems in paths
         assert clear_target_managers in paths
+
+
+class TestDiscoverLogServices:
+    def test_returns_service_path_and_body_without_clear_action(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+        _install_paged_adapter(conn)
+
+        def get_response(path):
+            if path.endswith("/Systems"):
+                return _ok_resp({"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]})
+            if path.endswith("/LogServices"):
+                return _ok_resp(
+                    {"Members": [{"@odata.id": "/redfish/v1/Systems/system/LogServices/PostCodes"}]}
+                )
+            if path.endswith("/PostCodes"):
+                return _ok_resp({"Id": "PostCodes", "Name": "BIOS POST Code Log"})
+            return _err_resp()
+
+        conn.get_response.side_effect = get_response
+
+        services = discover_log_services(conn, roots=["Systems"])
+
+        assert len(services) == 1
+        assert services[0].path == "redfish/v1/Systems/system/LogServices/PostCodes"
+        assert services[0].data["Id"] == "PostCodes"
+
+    def test_uses_paged_collection_results(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+
+        def run_get_paged(path, max_pages=200):
+            del max_pages
+            if path.endswith("/Systems"):
+                data = {"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]}
+            elif path.endswith("/LogServices"):
+                data = {
+                    "Members": [
+                        {"@odata.id": "/redfish/v1/Systems/system/LogServices/EventLog"},
+                        {"@odata.id": "/redfish/v1/Systems/system/LogServices/PostCodes"},
+                    ]
+                }
+            else:
+                return RedfishGetResult(path=path, success=False, status_code=404)
+            return RedfishGetResult(path=path, success=True, data=data, pages_fetched=2)
+
+        conn.run_get_paged.side_effect = run_get_paged
+        conn.get_response.side_effect = lambda path: _ok_resp(
+            {"Id": path.rstrip("/").rsplit("/", 1)[-1]}
+        )
+
+        services = discover_log_services(conn, roots=["Systems"])
+
+        assert [service.data["Id"] for service in services] == ["EventLog", "PostCodes"]
+
+    def test_truncated_log_services_collection_is_incomplete(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+
+        def run_get_paged(path, max_pages=200):
+            del max_pages
+            if path.endswith("/Systems"):
+                data = {"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]}
+                return RedfishGetResult(path=path, success=True, data=data)
+            data = {"Members": [{"@odata.id": "/redfish/v1/Systems/system/LogServices/EventLog"}]}
+            return RedfishGetResult(path=path, success=True, data=data, pages_complete=False)
+
+        conn.run_get_paged.side_effect = run_get_paged
+        conn.get_response.side_effect = lambda path: _ok_resp({"Id": "EventLog"})
+
+        discovery = discover_log_services_with_status(conn, roots=["Systems"])
+
+        assert len(discovery.services) == 1
+        assert discovery.complete is False
+
+    def test_service_read_failure_is_logged_with_its_path(self, caplog):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+        _install_paged_adapter(conn)
+
+        def get_response(path):
+            if path.endswith("/Systems"):
+                return _ok_resp({"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]})
+            if path.endswith("/LogServices"):
+                return _ok_resp(
+                    {"Members": [{"@odata.id": "/redfish/v1/Systems/system/LogServices/EventLog"}]}
+                )
+            return _err_resp(500)
+
+        conn.get_response.side_effect = get_response
+
+        with caplog.at_level(logging.WARNING):
+            discovery = discover_log_services_with_status(conn, roots=["Systems"])
+
+        assert discovery.services == []
+        assert discovery.complete is False
+        assert "/redfish/v1/Systems/system/LogServices/EventLog" in caplog.text
+
+    def test_service_404_is_not_an_incomplete_discovery(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+        _install_paged_adapter(conn)
+
+        def get_response(path):
+            if path.endswith("/Systems"):
+                return _ok_resp({"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]})
+            if path.endswith("/LogServices"):
+                return _ok_resp(
+                    {"Members": [{"@odata.id": "/redfish/v1/Systems/system/LogServices/EventLog"}]}
+                )
+            return _err_resp(404)
+
+        conn.get_response.side_effect = get_response
+
+        discovery = discover_log_services_with_status(conn, roots=["Systems"])
+
+        assert discovery.services == []
+        assert discovery.complete is True
+
+    def test_missing_log_services_404_is_still_complete(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+
+        def run_get_paged(path, max_pages=200):
+            del max_pages
+            if path.endswith("/Systems"):
+                data = {"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]}
+                return RedfishGetResult(path=path, success=True, data=data)
+            return RedfishGetResult(path=path, success=False, status_code=404)
+
+        conn.run_get_paged.side_effect = run_get_paged
+
+        discovery = discover_log_services_with_status(conn, roots=["Systems"])
+
+        assert discovery.services == []
+        assert discovery.complete is True
+
+    def test_short_paged_collection_uses_advertised_count(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+
+        def run_get_paged(path, max_pages=200):
+            del max_pages
+            if path.endswith("/Systems"):
+                # run_get_paged rewrites Members@odata.count to the received total (1) but
+                # reports the advertised total (3) separately.
+                data = {
+                    "Members": [{"@odata.id": "/redfish/v1/Systems/system"}],
+                    "Members@odata.count": 1,
+                }
+                return RedfishGetResult(
+                    path=path, success=True, data=data, pages_complete=True, advertised_count=3
+                )
+            return RedfishGetResult(path=path, success=False, status_code=404)
+
+        conn.run_get_paged.side_effect = run_get_paged
+
+        discovery = discover_log_services_with_status(conn, roots=["Systems"])
+
+        assert discovery.complete is False
+
+    def test_non_object_service_response_is_incomplete(self):
+        conn = MagicMock()
+        conn.api_root = "redfish/v1"
+        conn.base_url = "https://bmc"
+
+        def run_get_paged(path, max_pages=200):
+            del max_pages
+            if path.endswith("/Systems"):
+                data = {"Members": [{"@odata.id": "/redfish/v1/Systems/system"}]}
+            else:
+                data = {
+                    "Members": [
+                        {"@odata.id": "/redfish/v1/Systems/system/LogServices/EventLog"},
+                        {"@odata.id": "/redfish/v1/Systems/system/LogServices/Bad"},
+                    ]
+                }
+            return RedfishGetResult(path=path, success=True, data=data)
+
+        conn.run_get_paged.side_effect = run_get_paged
+        conn.get_response.side_effect = lambda path: (
+            _ok_resp(None) if path.endswith("/Bad") else _ok_resp({"Id": "EventLog"})
+        )
+
+        discovery = discover_log_services_with_status(conn, roots=["Systems"])
+
+        assert [service.data["Id"] for service in discovery.services] == ["EventLog"]
+        assert discovery.complete is False

@@ -23,6 +23,7 @@
 # SOFTWARE.
 #
 ###############################################################################
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,7 +33,12 @@ from nodescraper.enums.executionstatus import ExecutionStatus
 from nodescraper.enums.systeminteraction import SystemInteractionLevel
 from nodescraper.plugins.inband.pcie.collector_args import PcieCollectorArgs
 from nodescraper.plugins.inband.pcie.pcie_collector import PcieCollector
-from nodescraper.plugins.inband.pcie.pcie_data import PcieCfgSpace
+from nodescraper.plugins.inband.pcie.pcie_data import (
+    ECap64Gts,
+    ECapAer,
+    ExtendedCapabilityEnum,
+    PcieCfgSpace,
+)
 
 
 @pytest.fixture
@@ -398,6 +404,32 @@ def test_show_lspci_hex_uses_extended_dump_when_opted_in(collector):
     collector._run_os_cmd.assert_called_once_with("lspci -xxxx -s 0001:04:00.0", sudo=True)
 
 
+@pytest.mark.parametrize(
+    "interaction_level, extended, expected",
+    [
+        (SystemInteractionLevel.INTERACTIVE, False, False),
+        (SystemInteractionLevel.INTERACTIVE, True, True),
+        # Without sudo show_lspci_hex falls back to -x even when extended is requested.
+        (SystemInteractionLevel.PASSIVE, True, False),
+    ],
+)
+def test_get_pcie_data_records_extended_config_collected(
+    collector, interaction_level, extended, expected
+):
+    """The model records whether the full config space (lspci -xxxx) was read."""
+    collector.system_interaction_level = interaction_level
+    collector._detect_amd_device_ids = MagicMock(
+        return_value={"vendor_id": ["1002"], "device_ids": [], "vf_device_ids": []}
+    )
+    collector._run_os_cmd = MagicMock(return_value="")
+    collector._log_pcie_artifacts = MagicMock()
+
+    data = collector._get_pcie_data(collect_extended_config=extended)
+
+    assert data is not None
+    assert data.extended_config_collected is expected
+
+
 def test_collect_data_accepts_dict_args(collector):
     """A config-file dict is validated into PcieCollectorArgs by the collect decorator."""
     collector._get_pcie_data = MagicMock(return_value=None)
@@ -575,3 +607,275 @@ def test_get_pcie_data_esxi_skips_short_dump(collector):
     data = collector._get_pcie_data_esxi(0x75A3, None)
 
     assert data.pcie_cfg_space == {}
+
+
+# --- Capability chain walking --------------------------------------------------
+
+_INVALID_CAP_ID_DESC = "Invalid Capability ID detected"
+# Not a defined standard or extended capability ID.
+_UNKNOWN_CAP_ID = 0x7F
+
+
+def _ecap_dump(chain) -> list:
+    """Build a 4096-byte config space holding an extended capability chain.
+
+    chain is a list of (offset, cap_id, next_offset). Each header is the 32-bit
+    little-endian dword id[15:0] | version[19:16] | next[31:20].
+    """
+    config = [0] * 4096
+    for offset, cap_id, next_offset in chain:
+        header = cap_id | (1 << 16) | (next_offset << 20)
+        for i in range(4):
+            config[offset + i] = (header >> (8 * i)) & 0xFF
+    return config
+
+
+def _cap_dump(chain) -> list:
+    """Build a 256-byte config space holding a standard capability chain.
+
+    chain is a list of (offset, cap_id, next_offset); the first entry's offset is
+    written to the capabilities pointer at 0x34.
+    """
+    config = [0] * 256
+    config[0x06] = 0x10  # Status: Capabilities List
+    config[0x34] = chain[0][0]
+    for offset, cap_id, next_offset in chain:
+        config[offset] = cap_id
+        config[offset + 1] = next_offset
+    return config
+
+
+def _invalid_cap_events(collector):
+    return [e for e in collector.result.events if e.description.startswith(_INVALID_CAP_ID_DESC)]
+
+
+def test_extended_cap_finder_accepts_pl_64gt(collector):
+    """The Gen6 Physical Layer 64.0 GT/s cap (0x31) is a known extended cap, not an
+    invalid ID that ends the walk."""
+    dump = _ecap_dump([(0x100, 0x1, 0x150), (0x150, 0x31, 0)])
+
+    cap_data = collector.extended_cap_finder(dump, 0x100)
+
+    assert cap_data == {0x1: 0x100, 0x31: 0x150}
+    assert _invalid_cap_events(collector) == []
+
+
+def test_extended_cap_finder_skips_unknown_id_and_keeps_walking(collector):
+    """An extended cap ID the plugin doesn't model is skipped without an event, and
+    the caps after it (here DSN) are still found, as the Linux kernel walk does."""
+    dump = _ecap_dump([(0x100, 0x1, 0x150), (0x150, _UNKNOWN_CAP_ID, 0x200), (0x200, 0x3, 0)])
+
+    cap_data = collector.extended_cap_finder(dump, 0x100)
+
+    assert cap_data == {0x1: 0x100, 0x3: 0x200}
+    assert _invalid_cap_events(collector) == []
+
+
+def test_cap_finder_skips_unknown_id_and_keeps_walking(collector):
+    """A standard cap ID the plugin doesn't model is skipped without an event, and
+    the caps after it (here MSI) are still found."""
+    dump = _cap_dump([(0x70, 0x10, 0xA0), (0xA0, _UNKNOWN_CAP_ID, 0xB0), (0xB0, 0x5, 0)])
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {0x10: 0x70, 0x5: 0xB0}
+    assert _invalid_cap_events(collector) == []
+
+
+def test_cap_finder_returns_nothing_when_cap_list_bit_clear(collector):
+    """A device whose Status register has no Capabilities List bit has no caps, even
+    if the byte at 0x34 is not zero."""
+    dump = _cap_dump([(0x50, 0x10, 0)])
+    dump[0x06] = 0x00
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {}
+
+
+def test_cap_finder_returns_nothing_for_zero_cap_pointer(collector):
+    """A capabilities pointer of 0 is not followed to offset 0, where the vendor ID
+    would be read as a cap ID."""
+    dump = [0] * 256
+    dump[0x00], dump[0x01] = 0x34, 0x12  # vendor ID 0x1234
+    dump[0x06] = 0x10
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {}
+    assert _invalid_cap_events(collector) == []
+
+
+def test_cap_finder_stops_at_pointer_inside_header(collector):
+    """A pointer below 0x40 points into the standard header and ends the walk."""
+    dump = _cap_dump([(0x70, 0x10, 0x20)])
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {0x10: 0x70}
+
+
+def test_cap_finder_terminates_on_looped_chain(collector):
+    """A chain that points back to itself is walked a bounded number of times."""
+    dump = _cap_dump([(0x70, 0x10, 0xA0), (0xA0, 0x5, 0x70)])
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {0x10: 0x70, 0x5: 0xA0}
+
+
+def test_cap_finder_keeps_first_instance_of_repeated_id(collector):
+    """Repeated IDs (e.g. vendor-specific caps) map to the first one in the chain,
+    as pci_find_capability returns."""
+    dump = _cap_dump([(0x70, 0x9, 0xA0), (0xA0, 0x9, 0)])
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {0x9: 0x70}
+
+
+def test_extended_cap_finder_returns_nothing_when_ext_space_aliased(collector):
+    """A device without extended config space can return the first 256 bytes again
+    for every 256-byte block; that is not a cap chain (pci_ext_cfg_is_aliased)."""
+    dump = [0] * 4096
+    vendor_device_bytes = [0x34, 0x12, 0x78, 0x56]
+    for block_offset in range(0, 4096, 256):
+        dump[block_offset : block_offset + 4] = vendor_device_bytes
+
+    cap_data = collector.extended_cap_finder(dump, 0x100)
+
+    assert cap_data == {}
+    assert _invalid_cap_events(collector) == []
+
+
+@pytest.mark.parametrize("first_header_byte", [0x00, 0xFF])
+def test_extended_cap_finder_returns_nothing_for_empty_or_all_ones_header(
+    collector, first_header_byte
+):
+    """A first extended header of 0 or 0xFFFFFFFF means there are no extended caps."""
+    dump = [0] * 4096
+    dump[0x100:0x104] = [first_header_byte] * 4
+
+    cap_data = collector.extended_cap_finder(dump, 0x100)
+
+    assert cap_data == {}
+
+
+def test_extended_cap_finder_terminates_on_looped_chain(collector):
+    """An extended chain that points back to an earlier header is walked a bounded
+    number of times."""
+    dump = _ecap_dump([(0x100, 0x1, 0x150), (0x150, 0x3, 0x100)])
+
+    cap_data = collector.extended_cap_finder(dump, 0x100)
+
+    assert cap_data == {0x1: 0x100, 0x3: 0x150}
+
+
+def test_extended_cap_finder_stops_at_pointer_below_ext_space(collector):
+    """A next pointer below 0x100 ends the extended walk."""
+    dump = _ecap_dump([(0x100, 0x1, 0x40)])
+
+    cap_data = collector.extended_cap_finder(dump, 0x100)
+
+    assert cap_data == {0x1: 0x100}
+
+
+def test_discover_capability_structure_skips_ext_space_without_pcie_cap(collector):
+    """Only PCI Express (or PCI-X Mode 2) devices have extended config space, so a
+    conventional device's bytes from 0x100 are not walked."""
+    dump = _ecap_dump([(0x100, 0x1, 0)])
+    dump[0x06] = 0x10
+    dump[0x34] = 0x50
+    dump[0x50] = 0x5  # MSI only
+
+    cap_data, ecap_data = collector.discover_capability_structure(dump)
+
+    assert cap_data == {0x5: 0x50}
+    assert ecap_data == {}
+
+
+def test_discover_capability_structure_walks_ext_space_for_pcie_device(collector):
+    """A device with the PCI Express cap has its extended caps walked."""
+    dump = _ecap_dump([(0x100, 0x1, 0)])
+    dump[0x06] = 0x10
+    dump[0x34] = 0x50
+    dump[0x50] = 0x10  # PCI Express
+
+    cap_data, ecap_data = collector.discover_capability_structure(dump)
+
+    assert cap_data == {0x10: 0x50}
+    assert ecap_data == {0x1: 0x100}
+
+
+def test_discover_capability_structure_walks_ext_space_for_pcix_mode2_device(collector):
+    """A PCI-X device that reports 266/533 MHz support has extended config space."""
+    dump = _ecap_dump([(0x100, 0x1, 0)])
+    dump[0x06] = 0x10
+    dump[0x34] = 0x50
+    dump[0x50] = 0x7  # PCI-X
+    dump[0x57] = 0x40  # PCI-X Status bit 30: 266 MHz capable
+
+    cap_data, ecap_data = collector.discover_capability_structure(dump)
+
+    assert cap_data == {0x7: 0x50}
+    assert ecap_data == {0x1: 0x100}
+
+
+def test_cap_finder_reads_cardbus_capability_pointer(collector):
+    """A CardBus header (type 2) keeps its capabilities pointer at 0x14, not 0x34;
+    the multifunction bit (0x80) in the header type is ignored."""
+    dump = [0] * 256
+    dump[0x06] = 0x10  # Status: Capabilities List
+    dump[0x0E] = 0x82  # multifunction CardBus bridge
+    dump[0x14] = 0x80
+    dump[0x34] = 0x60  # not the CardBus pointer
+    dump[0x60] = 0x5  # MSI, only reachable through 0x34
+    dump[0x80] = 0x1  # PM, reachable through 0x14
+
+    cap_data = collector.cap_finder(dump, 0x34)
+
+    assert cap_data == {0x1: 0x80}
+
+
+def test_get_cap_cfg_parses_pl_64gt_status(collector, caplog):
+    """PL_64GT is parsed into ECap64Gts, decoding the 64.0 GT/s Status register at +0x0C
+    with the bit layout lspci uses (pciutils PCI_64GT_STATUS_*), alongside AER."""
+    dump = _ecap_dump([(0x100, 0x1, 0x150), (0x150, 0x31, 0)])
+    # EquComplete+ EquPhase1+ EquPhase2+ EquPhase3+ LinkEquRequest- TxPrecodingOn+
+    # TxPrecodeRequest- NoEqualizationNeededRecv+
+    dump[0x150 + 0x0C] = 0b10101111
+
+    with caplog.at_level(logging.WARNING):
+        cap_structure = collector.get_cap_cfg({0x1: 0x100, 0x31: 0x150}, dump)
+
+    assert set(cap_structure) == {ExtendedCapabilityEnum.AER, ExtendedCapabilityEnum.PL_64GT}
+    assert isinstance(cap_structure[ExtendedCapabilityEnum.AER], ECapAer)
+    pl64 = cap_structure[ExtendedCapabilityEnum.PL_64GT]
+    assert isinstance(pl64, ECap64Gts)
+    assert pl64.offset == 0x150
+    assert pl64.header.pcie_ecap_id.get_val() == 0x31
+    status = pl64.status
+    assert status.eq_64gt_cpl.get_val() == 1
+    assert status.eq_64gt_ph1_success.get_val() == 1
+    assert status.eq_64gt_ph2_success.get_val() == 1
+    assert status.eq_64gt_ph3_success.get_val() == 1
+    assert status.lnk_eq_req_64gt.get_val() == 0
+    assert status.tx_precoding_on.get_val() == 1
+    assert status.tx_precoding_req.get_val() == 0
+    assert status.no_eq_needed_rcvd.get_val() == 1
+    # Not treated as an unknown cap id.
+    assert "Skipping unknown" not in caplog.text
+
+
+def test_pl_64gt_round_trips_through_cfg_space(collector):
+    """A collected ECap64Gts survives PcieCfgSpace serialization (saved data files)."""
+    dump = _ecap_dump([(0x150, 0x31, 0)])
+    dump[0x150 + 0x0C] = 0x01
+    ecaps = collector.get_cap_cfg({0x31: 0x150}, dump)
+
+    cfg = PcieCfgSpace(ecap_structure=ecaps)
+    reloaded = PcieCfgSpace.model_validate_json(cfg.model_dump_json())
+
+    pl64 = reloaded.get_struct(ECap64Gts)
+    assert isinstance(pl64, ECap64Gts)
+    assert pl64.status.eq_64gt_cpl.get_val() == 1

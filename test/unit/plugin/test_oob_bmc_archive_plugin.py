@@ -105,7 +105,7 @@ def test_tar_command_uses_streaming_tar_and_redirect(collector):
     )
     assert (
         cmd
-        == "tar czf - --ignore-failed-read '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'"
+        == "tar chzf - --ignore-failed-read '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'"
     )
 
 
@@ -121,7 +121,7 @@ def test_collect_path_omits_ignore_failed_read_when_tar_lacks_option(collector, 
         exit_code=1,
     )
     tar_plain = CommandArtifact(
-        command="tar czf - '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
+        command="tar chzf - '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
         stdout="",
         stderr="",
         exit_code=0,
@@ -147,7 +147,7 @@ def test_collect_path_omits_ignore_failed_read_when_tar_lacks_option(collector, 
     assert result.success is True
     assert archive is not None
     collector._run_sut_cmd.assert_any_call(
-        "tar czf - '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
+        "tar chzf - '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
         sudo=False,
         timeout=600,
         log_artifact=True,
@@ -165,7 +165,7 @@ def test_collect_path_reads_archive_after_tar(collector, monkeypatch):
         exit_code=0,
     )
     tar_result = CommandArtifact(
-        command="tar czf - --ignore-failed-read '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
+        command="tar chzf - --ignore-failed-read '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
         stdout="",
         stderr="",
         exit_code=0,
@@ -199,7 +199,7 @@ def test_collect_path_reads_archive_after_tar(collector, monkeypatch):
     assert archive is not None
     assert archive.filename == "archive_alpha.tar.gz"
     collector._run_sut_cmd.assert_any_call(
-        "tar czf - --ignore-failed-read '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
+        "tar chzf - --ignore-failed-read '/data/example_a' > '/tmp/node_scraper_archive_alpha.tar.gz'",
         sudo=False,
         timeout=600,
         log_artifact=True,

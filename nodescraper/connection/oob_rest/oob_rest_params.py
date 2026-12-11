@@ -27,11 +27,14 @@ from __future__ import annotations
 
 from typing import Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import ConfigDict, Field, SecretStr
 from pydantic.networks import IPvAnyAddress
 
+from nodescraper.models.connectionparams import ConnectionParams
+from nodescraper.models.sensitive import Sensitive
 
-class OobRestConnectionParams(BaseModel):
+
+class OobRestConnectionParams(ConnectionParams):
     """Connection parameters for a generic out-of-band REST controller.
 
     Covers controllers that authenticate with a username/password POST to a
@@ -58,7 +61,7 @@ class OobRestConnectionParams(BaseModel):
         default="/v1/login",
         description="Path of the login endpoint the controller authenticates against.",
     )
-    login_payload_extra: dict = Field(
+    login_payload_extra: Sensitive[dict] = Field(
         default_factory=dict,
         description="Extra fields merged into the login JSON payload alongside username and "
         'password (e.g. {"tenant": "default"} for a controller that requires it).',

@@ -295,6 +295,28 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
 
         return stdout
 
+    @staticmethod
+    def _back_to_back_json_list_loader(cmd_data: str) -> Union[dict, list[dict]]:
+        """Load back-to-back JSON arrays from amd-smi output, e.g. the GPU list followed by
+        the AI-NIC list: ``[json_data_1...]\\n[json_data_2...]``.
+
+        Each illegal ``][`` (with any whitespace between) is replaced by ``],[`` and the
+        output wrapped in ``[...]``, giving a list with one entry per document.
+        """
+
+        cmd_data_fixed = "[" + re.sub(r"\]\s*\[", "],[", cmd_data.strip()) + "]"
+
+        return json.loads(cmd_data_fixed)
+
+    @staticmethod
+    def _remove_extra_characters_from_json(cmd_ret: str) -> str:
+        """Removes characters after the last } or ] in an amd-smi output to make json parsing work"""
+        for index in range(len(cmd_ret) - 1, -1, -1):
+            if cmd_ret[index] in ("}", "]"):
+                cmd_ret = cmd_ret[: index + 1]
+                break
+        return cmd_ret
+
     def _run_amd_smi_dict(self, cmd: str) -> Optional[Union[dict, list[dict]]]:
         """Run amd-smi command with json output
 
@@ -307,52 +329,47 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
         if "--json" not in cmd.split():
             cmd += " --json"
         cmd_ret = self._run_amd_smi(cmd)
+        # Remove cmd data which is after the last } or ], sometimes amd-smi will add extra data after the json data.
         if cmd_ret:
+            cmd_ret = self._remove_extra_characters_from_json(cmd_ret)
             try:
                 # Try to parse as single JSON first
                 return json.loads(cmd_ret)
-            except json.JSONDecodeError as e:
-                # try to extract and parse multiple JSON objects
-                try:
-                    json_objects = []
-                    decoder = json.JSONDecoder()
-                    idx = 0
-                    cmd_ret_stripped = cmd_ret.strip()
-
-                    while idx < len(cmd_ret_stripped):
-                        while idx < len(cmd_ret_stripped) and cmd_ret_stripped[idx].isspace():
-                            idx += 1
-
-                        if idx >= len(cmd_ret_stripped):
-                            break
-
-                        if cmd_ret_stripped[idx] not in ["{", "["]:
-                            break
-
-                        try:
-                            obj, end_idx = decoder.raw_decode(cmd_ret_stripped, idx)
-                            json_objects.append(obj)
-                            idx = end_idx
-                        except json.JSONDecodeError:
-                            break
-
-                    if json_objects:
-                        return json_objects if len(json_objects) > 1 else json_objects[0]
-                    else:
-                        raise
-
-                except Exception:
-                    self._log_event(
-                        category=EventCategory.APPLICATION,
-                        description=f"Error parsing command: `{cmd}` json data",
-                        data={
-                            "cmd": cmd,
-                            "exception": get_exception_traceback(e),
-                        },
-                        priority=EventPriority.ERROR,
-                        console_log=True,
-                    )
-                    return None
+            except json.JSONDecodeError:
+                # Output may be several concatenated JSON documents (e.g. GPU list
+                # followed by AI-NIC list); return them as a list of documents.
+                self._log_event(
+                    category=EventCategory.APPLICATION,
+                    description="amdsmi command returned an invalid JSON document.",
+                    priority=EventPriority.WARNING,
+                    console_log=True,
+                )
+            except Exception as e:
+                self._log_event(
+                    category=EventCategory.APPLICATION,
+                    description=f"Error parsing command: `{cmd}` json data",
+                    data={
+                        "cmd": cmd,
+                        "exception": get_exception_traceback(e),
+                    },
+                    priority=EventPriority.ERROR,
+                    console_log=True,
+                )
+                return None
+            try:
+                return self._back_to_back_json_list_loader(cmd_ret)
+            except Exception as e:
+                self._log_event(
+                    category=EventCategory.APPLICATION,
+                    description=f"Error parsing command: `{cmd}` json data",
+                    data={
+                        "cmd": cmd,
+                        "exception": get_exception_traceback(e),
+                    },
+                    priority=EventPriority.ERROR,
+                    console_log=True,
+                )
+                return None
         return None
 
     def _to_number(self, v: object) -> Optional[Union[int, float]]:
@@ -609,8 +626,35 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
         if isinstance(ret, dict) and "node_data" in ret:
             ret = ret["node_data"]
         data = ret if isinstance(ret, list) else [ret]
+        for entry in data:
+            self._skip_unreadable_base_board_temps(entry)
         built = self._build_amdsmi_sub_data(NodeInfo, data)
         return built if isinstance(built, list) else ([built] if built else [])
+
+    @staticmethod
+    def _skip_unreadable_base_board_temps(entry: Any) -> None:
+        """Skip ``node.base_board.temperature`` sensors amd-smi reports as "N/A".
+
+        ``NodeBaseBoard.temperature`` holds only readable ValueUnit sensors; without this
+        a single unreadable sensor fails validation and the whole node entry is skipped.
+        """
+        if not isinstance(entry, dict):
+            return
+        node = entry.get("node")
+        base_board = node.get("base_board") if isinstance(node, dict) else None
+        if not isinstance(base_board, dict):
+            return
+        temperature_readings = base_board.get("temperature")
+        if not isinstance(temperature_readings, dict):
+            return
+        base_board["temperature"] = {
+            sensor_name: sensor_reading
+            for sensor_name, sensor_reading in temperature_readings.items()
+            if not (
+                isinstance(sensor_reading, str)
+                and sensor_reading.strip().upper() in {"N/A", "NA", ""}
+            )
+        }
 
     def get_cpu_metric(self) -> List[CpuMetric]:
         """Get per-CPU-socket metrics from amd-smi metric --cpu all --json."""
@@ -983,7 +1027,14 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
         if not ret:
             return []
 
-        gpu_data = ret if isinstance(ret, list) else [ret]
+        # Multi-document output (e.g. GPU list followed by AI-NIC list) arrives as a list
+        # of lists; flatten one level so every row is considered.
+        gpu_data: list[Any] = []
+        for entry in ret if isinstance(ret, list) else [ret]:
+            if isinstance(entry, list):
+                gpu_data.extend(entry)
+            else:
+                gpu_data.append(entry)
         out: list[AmdSmiListItem] = []
 
         def _to_int(x: Any, default: int = 0) -> int:
@@ -993,7 +1044,8 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 return default
 
         for item in gpu_data:
-            if not isinstance(item, dict):
+            # Rows without a "gpu" key (e.g. AI-NIC entries) are not GPUs.
+            if not isinstance(item, dict) or "gpu" not in item:
                 continue
 
             try:
@@ -1300,6 +1352,7 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 max_pcie_speed=self._valueunit(bus.get("max_pcie_speed"), "GT/s"),
                 pcie_interface_version=self._normalize(bus.get("pcie_interface_version")),
                 slot_type=self._normalize(bus.get("slot_type"), slot_type=True),
+                pcie_levels=bus.get("pcie_levels") or None,
             )
 
             # ASIC
@@ -1411,8 +1464,12 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
             # RAS
             ras_model = self._parse_ras(ras)
 
-            # Cache info
-            cache_info_model = self._parse_cache_info(cache)
+            # Cache info: newer amd-smi emits a top-level cache_info list, older builds
+            # nest the entries under cache.cache
+            cache_info_entries = item.get("cache_info")
+            cache_info_model = self._parse_cache_info(
+                cache_info_entries if isinstance(cache_info_entries, list) else cache
+            )
 
             limit_model = self._parse_limit(item.get("limit"))
 
@@ -1652,61 +1709,75 @@ class AmdSmiCollector(InBandDataCollector[AmdSmiDataModel, AmdSmiCollectorArgs])
                 ecc_block_state={},
             )
 
-    def _parse_cache_info(self, data: dict) -> list[StaticCacheInfoItem]:
+    def _parse_cache_info(self, cache_data: Union[dict, list]) -> list[StaticCacheInfoItem]:
         """Parse cache info data
 
         Args:
-            data (dict): Cache data from amd-smi
+            cache_data (Union[dict, list]): the ``cache_info`` entry list from newer amd-smi,
+                or the older ``cache`` block holding the entries under ``cache``
 
         Returns:
             list[StaticCacheInfoItem]: list of StaticCacheInfoItem instances
         """
-        if not isinstance(data, dict) or not isinstance(data.get("cache"), list):
+        if isinstance(cache_data, list):
+            cache_entries = cache_data
+        elif isinstance(cache_data, dict) and isinstance(cache_data.get("cache"), list):
+            cache_entries = cache_data["cache"]
+        else:
             return []
 
-        items = data["cache"]
-
-        def _as_list_str(v: Any) -> list[str]:
-            if isinstance(v, list):
-                return [str(x) for x in v]
-            if isinstance(v, str):
-                parts = [p.strip() for p in v.replace(";", ",").split(",")]
-                return [p for p in parts if p]
+        def _split_cache_properties(raw_properties: Any) -> list[str]:
+            if isinstance(raw_properties, list):
+                return [str(cache_property) for cache_property in raw_properties]
+            if isinstance(raw_properties, str):
+                property_names = [
+                    property_name.strip()
+                    for property_name in raw_properties.replace(";", ",").split(",")
+                ]
+                return [property_name for property_name in property_names if property_name]
             return []
 
         out: list[StaticCacheInfoItem] = []
-        for e in items:
-            if not isinstance(e, dict):
+        for cache_entry in cache_entries:
+            if not isinstance(cache_entry, dict):
                 continue
 
-            cache_level = self._valueunit_req(e.get("cache_level"), "")
-            max_num_cu_shared = self._valueunit_req(e.get("max_num_cu_shared"), "")
-            num_cache_instance = self._valueunit_req(e.get("num_cache_instance"), "")
-            cache_size = self._valueunit(e.get("cache_size"), "", required=False)
-            cache_props = _as_list_str(e.get("cache_properties"))
+            cache_level = self._valueunit_req(cache_entry.get("cache_level"), "")
+            max_num_cu_shared = self._valueunit_req(cache_entry.get("max_num_cu_shared"), "")
+            num_cache_instance = self._valueunit_req(cache_entry.get("num_cache_instance"), "")
+            raw_cache_size = cache_entry.get("cache_size")
+            cache_properties = _split_cache_properties(cache_entry.get("cache_properties"))
+            cache_acronym = cache_entry.get("cache_acronym")
+            total_cache_size = cache_entry.get("total_cache_size")
 
-            lvl_val = cache_level.value
-            cache_label_val = (
-                f"Label_{int(lvl_val) if isinstance(lvl_val, (int, float)) else lvl_val}"
-            )
-            cache_label = ValueUnit(value=cache_label_val, unit="")
+            level_value = cache_level.value
+            level_label = int(level_value) if isinstance(level_value, (int, float)) else level_value
+            cache_label = ValueUnit(value=f"Label_{level_label}", unit="")
 
             try:
+                # Newer amd-smi reports sizes as {"value", "unit"}; keep the unit
+                cache_size = (
+                    ValueUnit.model_validate(raw_cache_size)
+                    if isinstance(raw_cache_size, dict)
+                    else self._valueunit(raw_cache_size, "", required=False)
+                )
                 out.append(
                     StaticCacheInfoItem(
                         cache=cache_label,
-                        cache_properties=cache_props,
+                        cache_acronym=cache_acronym if cache_acronym else None,
+                        cache_properties=cache_properties,
                         cache_size=cache_size,
                         cache_level=cache_level,
                         max_num_cu_shared=max_num_cu_shared,
                         num_cache_instance=num_cache_instance,
+                        total_cache_size=total_cache_size if total_cache_size else None,
                     )
                 )
             except ValidationError as err:
                 self._log_event(
                     category=EventCategory.APPLICATION,
                     description="Bad cache info entry from amd-smi; skipping",
-                    data={"entry": repr(e), "errors": err.errors(include_url=False)},
+                    data={"entry": repr(cache_entry), "errors": err.errors(include_url=False)},
                     priority=EventPriority.WARNING,
                 )
                 continue

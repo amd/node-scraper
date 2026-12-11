@@ -1,7 +1,26 @@
-# Node Scraper
+# AMD Node Scraper
+
+## Overview
+
+AMD Node Scraper is an automated data collection and analysis tool for system debug. It runs plugins against a node to collect logs, configuration, and hardware data, analyzes that data for errors and anomalies, and writes the results to a run log directory. Each plugin collects data, analyzes it, or both.
+
+AMD Node Scraper is a collection of plugins that share one command-line interface, `node-scraper`. The CLI lists, describes, and runs plugins by name. In-band plugins run on the local system or over SSH. Out-of-band (OOB) plugins talk to a baseboard management controller (BMC) over Redfish or SSH. Each plugin is a Python module registered through the `nodescraper.plugins` entry point.
+
+Plugin descriptions and their arguments are in the plugin reference. Configuration file formats and examples are in the command line guide and the connection examples.
+
+## Prerequisites
+
+- Python 3.10 or newer on the machine that runs `node-scraper`.
+- Linux on the target system for in-band plugins.
+- Root or sudo access on the target for plugins that need it. Use `--skip-sudo` to skip those plugins.
+- SSH access to the target (key or password) for remote in-band runs. Configure it with an `InBandConnectionManager` entry.
+- Network access to the BMC over HTTPS or SSH for OOB plugins. Configure it with a `RedfishConnectionManager` entry.
+- `amd-smi` on the target for the AMD SMI plugins. It is found on PATH or under `/opt/rocm/bin`.
 
 ## Table of Contents
-- [Node Scraper](#node-scraper)
+- [AMD Node Scraper](#amd-node-scraper)
+  - [Overview](#overview)
+  - [Prerequisites](#prerequisites)
   - [Table of Contents](#table-of-contents)
   - [Installation](#installation)
     - [Install from PyPI](#install-from-pypi)
@@ -37,7 +56,7 @@
 
 ### Install from PyPI
 
-Node Scraper is published on [PyPI](https://pypi.org/project/amd-node-scraper/) as **amd-node-scraper**. Install it with Python 3.10 or newer:
+AMD Node Scraper is published on [PyPI](https://pypi.org/project/amd-node-scraper/) as **amd-node-scraper**. Install it with Python 3.10 or newer:
 
 ```sh
 pip install amd-node-scraper
@@ -57,7 +76,7 @@ node-scraper --help
 
 ### Install from Source
 
-Node Scraper requires Python 3.10+ for installation. After cloning this repository,
+AMD Node Scraper requires Python 3.10+ for installation. After cloning this repository,
 run `dev-setup.sh` with `source`. This script uses [uv](https://docs.astral.sh/uv/) to create a
 Python 3.10+ virtual environment, perform an editable install, and configure pre-commit hooks.
 
@@ -88,7 +107,7 @@ On Debian/Ubuntu without uv, you can use `python3.10 -m venv venv` instead.
 uv pip install -e ".[dev]"
 ```
 
-This installs Node Scraper in editable mode with development dependencies. To verify: `node-scraper --help`
+This installs AMD Node Scraper in editable mode with development dependencies. To verify: `node-scraper --help`
 
 Equivalent using pip:
 
@@ -103,7 +122,7 @@ pre-commit install
 Sets up pre-commit hooks for code quality checks. On Debian/Ubuntu, you may need: `sudo apt install pre-commit`
 
 ## CLI Usage
-The Node Scraper CLI can be used to run Node Scraper plugins on a target system. The following CLI
+The AMD Node Scraper CLI can be used to run Node Scraper plugins on a target system. The following CLI
 options are available:
 
 <!-- node-scraper -h start -->
@@ -137,9 +156,12 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
-  --sys-name STRING     System name (default: <current hostname>)
+  --sys-name STRING     System name (default: None)
   --sys-location {LOCAL,REMOTE}
-                        Location of target system (default: LOCAL)
+                        DEPRECATED: Location of target system. Local vs remote
+                        in-band execution is now chosen by --connection-config
+                        (an InBandConnectionManager entry means SSH) (default:
+                        None)
   --sys-interaction-level {PASSIVE,INTERACTIVE,DISRUPTIVE}
                         Specify system interaction level, used to determine
                         the type of actions that plugins can perform (default:
@@ -163,7 +185,7 @@ options:
   --no-console-log      Write logs only to nodescraper.log under the run
                         directory; do not print to stdout. If no run log
                         directory would be created (e.g. --log-path None),
-                        uses ./scraper_logs_<host>_<timestamp>/ like the
+                        uses ./scraper_logs_[<sys-name>_]<timestamp>/ like the
                         default layout. (default: False)
   --gen-reference-config
                         Generate reference config from system. Writes to
@@ -193,17 +215,21 @@ What to expect in lazy mode:
 
 ### Execution Methods
 
-Node Scraper can operate in two modes: LOCAL and REMOTE, determined by the `--sys-location` argument.
+AMD Node Scraper can operate in two modes, local and remote, determined by the connection configuration passed with `--connection-config`.
 
-- **LOCAL** (default): Node Scraper is installed and run directly on the target system. All data collection and plugin execution occur locally.
-- **REMOTE**: Node Scraper runs on your local machine but targets a remote system over SSH. In this mode, Node Scraper does not need to be installed on the remote system; all commands are executed remotely via SSH.
+- **Local** (default): no `InBandConnectionManager` entry. AMD Node Scraper is installed and run directly on the target system. All data collection and plugin execution occur locally.
+- **Remote**: an `InBandConnectionManager` entry with SSH fields. AMD Node Scraper runs on your local machine but targets a remote system over SSH. In this mode, AMD Node Scraper does not need to be installed on the remote system; all commands are executed remotely via SSH.
 
-To use remote execution, specify `--sys-location REMOTE` and provide a connection configuration file with `--connection-config`.
+To use remote execution, provide a connection configuration file with an `InBandConnectionManager` entry using `--connection-config`.
+
+`--sys-location` is deprecated. An explicit value (or a `sys_location` key in the connection config, or `location` in `--system-config`) still overrides the connection config for now, and a deprecation warning is logged.
+
+`--sys-name` is optional. Without it the run directory is `scraper_logs_<timestamp>`; with it the name is included, as in `scraper_logs_<sys_name>_<timestamp>`.
 
 #### Example: Remote Execution
 
 ```sh
-node-scraper --sys-name <remote_host> --sys-location REMOTE --connection-config ./connection_config.json run-plugins DmesgPlugin
+node-scraper --sys-name <remote_host> --connection-config ./connection_config.json run-plugins DmesgPlugin
 ```
 
 ##### Example: connection_config.json
@@ -276,7 +302,7 @@ Redfish plugins can collect from multiple BMCs concurrently. In-band plugins and
 }
 ```
 
-List each Redfish plugin once. Put the hosts on that plugin's connection manager `targets` list. `RedfishConnectionManager` is the direct BMC session used by `RedfishEndpointPlugin`, `RedfishInventoryPlugin`, and `RedfishOemDiagPlugin`. `RedfishSshProxyConnectionManager` is the SSH proxy used by `AmcRedfishInventoryPlugin`, `AmcRedfishEndpointPlugin`, and `AmcRedfishDiagPlugin`. Those two managers are separate lists, so a plugin compares and collects only the targets it connected.
+List each Redfish plugin once. Put the hosts on that plugin's connection manager `targets` list. `RedfishConnectionManager` is the direct BMC session used by `RedfishEndpointPlugin`, `RedfishInventoryPlugin`, and `RedfishOemDiagPlugin`. `AmcRedfishSshProxyConnectionManager` is the SSH proxy used by `AmcRedfishInventoryPlugin`, `AmcRedfishEndpointPlugin`, and `AmcRedfishDiagPlugin`. They fall back to `RedfishSshProxyConnectionManager` when that block is absent. The direct and proxy managers are separate lists, so a plugin compares and collects only the targets it connected.
 
 Targets are collected concurrently. Connect failures stay on the connection result. The plugin result shows collection and analysis for the targets that connected, and the run fails when every target fails to connect or analysis reports an error.
 
@@ -547,7 +573,7 @@ Use a plugin config that points at your LogService and lists the types to collec
    ```sh
    node-scraper --connection-config connection-config.json --plugin-config plugin_config_redfish_oem_diag.json run-plugins RedfishOemDiagPlugin
    ```
-4. Use **`--log-path`** to choose where run logs (and OEM diag archives) are written; archives go under `<log-path>/scraper_logs_<name>_<timestamp>/redfish_oem_diag_plugin/redfish_oem_diag_collector/`.
+4. Use **`--log-path`** to choose where run logs (and OEM diag archives) are written; archives go under `<log-path>/scraper_logs_[<name>_]<timestamp>/redfish_oem_diag_plugin/redfish_oem_diag_collector/`.
 
 #### **RedfishEndpointPlugin**
 
@@ -604,9 +630,29 @@ The RedfishEndpointPlugin collects Redfish URIs (GET responses) and optionally r
 
 **`analysis_args`**
 - **`checks`**: Optional. Map of URI to expected values or constraints for analysis. Supports exact match (e.g. `"PowerState": "On"`), `anyOf`, `min`/`max`, etc.
+#### **LogServicesPlugin**
+
+The LogServicesPlugin discovers LogServices below Redfish `Systems` and `Managers` when `service_selectors` is set. It collects every discovered service by default, pages every Entries collection with `$skip`, and preserves each raw page as an artifact. Use `service_selectors` to limit collection by service `Id`.
+
+PostCode entries expose boot count, time offset, and the raw PostCode from `MessageArgs`; decoding is out of scope. An entry that fails validation is skipped, counted, and reported as a warning, and the rest of its service is kept. Entries that are bare `@odata.id` references are read one at a time; those single GETs are not saved as artifacts.
+
+**`collection_args`**
+- **`service_selectors`**: LogService `Id` globs. Defaults to `["*"]`. An empty list skips discovery.
+- **`service_paths`**: Optional explicit LogService paths in addition to discovery matches.
+- **`max_entries`**: Optional. Keep the newest N typed entries per service after all pages are read.
+- **`max_pages`**: Optional (default `100`). Safety cap on `$skip` pages per service.
+- **`max_reference_reads`**: Optional (default `1000`). Safety cap on single-entry GETs per service. Entries past the cap are counted as unresolved.
+
+**`analysis_args`**
+- **`required_non_empty_service_ids`**: Optional case-insensitive `Id` globs. A matching service that holds zero entries is an error, and so is a pattern that matches no collected service. Services that match no pattern may be empty.
+
+Analysis checks completeness only. ERROR means that no service was collected, that a required service is empty, or that a required pattern matches no collected service. WARNING means an incomplete read, incomplete discovery, an unmatched selector, or a failed service. Each problem is logged once, by the collector for request failures and by the analyzer for completeness.
+
 #### **RedfishEventLogPlugin**
 
 The RedfishEventLogPlugin reads every entry from a Redfish LogService (for example an EventLog) and reports Critical and Warning entries. It requires a Redfish connection config and supports [Redfish multi-target](#redfish-multi-target). Use `AmcRedfishEventLogPlugin` for the AMC EventLog via the SSH proxy.
+
+Use this plugin when EventLog severity analysis is required. Do not enable it with `LogServicesPlugin` against the same EventLog.
 
 The collector reads `<log_service_path>/Entries` and pages with `$skip` until `Members@odata.count` is reached. Each page is saved as an artifact, and entries are stored newest first by `Created`. It uses `$skip` instead of `Members@odata.nextLink` because some services return the same `nextLink` on every page.
 

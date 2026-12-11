@@ -372,6 +372,15 @@ class DataPlugin(
         fallback_manager: Optional[ConnectionManager] = None
 
         try:
+            if isinstance(system_interaction_level, str):
+                try:
+                    system_interaction_level = SystemInteractionLevel[system_interaction_level]
+                except KeyError:
+                    raise ValueError(
+                        f"Invalid system_interaction_level {system_interaction_level!r}; "
+                        f"expected one of: {', '.join(level.name for level in SystemInteractionLevel)}"
+                    ) from None
+
             if not self.connection_manager:
                 if not self.CONNECTION_TYPE:
                     return TaskResult(
@@ -405,10 +414,14 @@ class DataPlugin(
             ):
                 # Set the parent to us
                 self.connection_manager.parent = self.__class__.__name__
+                if system_interaction_level is not None:
+                    self.connection_manager.system_interaction_level = system_interaction_level
                 self.connection_manager.connect()
 
             active_manager: ConnectionManager = self.connection_manager
-            fallback_manager = self._open_fallback_connection(active_manager)
+            fallback_manager = self._open_fallback_connection(
+                active_manager, system_interaction_level
+            )
             if fallback_manager is not None:
                 active_manager = fallback_manager
 
@@ -489,11 +502,17 @@ class DataPlugin(
 
         return self.collection_result
 
-    def _open_fallback_connection(self, primary: ConnectionManager) -> Optional[ConnectionManager]:
+    def _open_fallback_connection(
+        self,
+        primary: ConnectionManager,
+        system_interaction_level: Optional[SystemInteractionLevel] = None,
+    ) -> Optional[ConnectionManager]:
         """Open FALLBACK_CONNECTION_TYPE when the primary connection did not come up.
 
         Args:
             primary (ConnectionManager): connection manager that was tried first
+            system_interaction_level (Optional[SystemInteractionLevel]): level of this run, set on the
+                fallback before it connects so it can skip changes the level does not allow
 
         Returns:
             Optional[ConnectionManager]: connected fallback manager, or None when there is
@@ -519,6 +538,8 @@ class DataPlugin(
             event_reporter=self.event_reporter,
             session_id=self.session_id,
         )
+        if system_interaction_level is not None:
+            fallback.system_interaction_level = system_interaction_level
         fallback.connect()
         if fallback.connection is None or fallback.result.status >= ExecutionStatus.ERROR:
             fallback.safe_disconnect()

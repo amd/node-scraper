@@ -165,6 +165,76 @@ def test_message_id_include_and_exclude(system_info):
     assert [e.data["message_id"] for e in excluded.events] == [ERRORS]
 
 
+def test_grouped_events_include_timestamps_list(system_info):
+    entries = [
+        _entry(3, "Critical", ERRORS, day=3, message="newest"),
+        _entry(2, "Critical", ERRORS, day=2, message="middle"),
+        _entry(1, "Critical", ERRORS, day=1, message="oldest"),
+    ]
+
+    result = _analyze(entries, system_info)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 3
+    assert event.data["timestamps"] == [
+        "2026-01-03T00:00:00+00:00",
+        "2026-01-02T00:00:00+00:00",
+        "2026-01-01T00:00:00+00:00",
+    ]
+    assert len(event.occurrences) == 3
+
+
+def test_single_event_includes_timestamps_list(system_info):
+    result = _analyze([_entry(1, "Critical", ERRORS, day=5)], system_info)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 1
+    assert event.data["timestamps"] == ["2026-01-05T00:00:00+00:00"]
+
+
 def test_invalid_regex_is_rejected():
     with pytest.raises(ValidationError):
         RedfishEventLogAnalyzerArgs(message_id_exclude=["("])
+
+
+def test_oversized_group_truncates_oldest_timestamps(system_info):
+    entries = [
+        _entry(i, "Critical", ERRORS, day=(i % 28) + 1, message=f"entry {i}") for i in range(5000)
+    ]
+    result = _analyze(entries, system_info)
+
+    assert result.status == ExecutionStatus.ERROR
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 5000
+    assert event.data["message_id"] == ERRORS
+    assert event.data["timestamps_omitted"] == 2500
+    assert len(event.data["timestamps"]) == 2500
+    all_input_ts = sorted(e.created for e in entries if e.created)
+    newest_half = all_input_ts[len(all_input_ts) // 2 :]
+    assert event.data["timestamps"] == newest_half
+
+
+def test_oversized_group_with_newest_first_input_retains_newest(system_info):
+    """Redfish entries arrive newest-first; retained timestamps must still be the newest."""
+    entries = [_entry(i, "Critical", ERRORS, day=(i % 28) + 1) for i in range(5000, 0, -1)]
+    result = _analyze(entries, system_info)
+
+    event = result.events[0]
+    all_input_ts = sorted(e.created for e in entries if e.created)
+    newest_half = all_input_ts[len(all_input_ts) // 2 :]
+    assert event.data["timestamps"] == newest_half
+
+
+def test_very_large_group_requires_multiple_reductions(system_info):
+    entries = [_entry(i, "Critical", ERRORS, day=(i % 28) + 1) for i in range(10000)]
+    result = _analyze(entries, system_info)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 10000
+    assert len(event.data["timestamps"]) < 10000
+    assert event.data["timestamps_omitted"] == 10000 - len(event.data["timestamps"])
+    assert event.data["timestamps_omitted"] > 5000

@@ -28,12 +28,18 @@ def test_find_annotation_in_container_not_found():
 
 def test_find_annotation_in_container_supports_literal():
     """Literal is documented as a supported container and must not raise."""
-    assert find_annotation_in_container(Optional[Literal["a", "b"]], Target) == (None, [])
+    assert find_annotation_in_container(Optional[Literal["a", "b"]], Target) == (
+        None,
+        [],
+    )
 
 
 def test_find_annotation_in_container_literal_nested_in_generic():
     """A Literal nested inside another container must not raise."""
-    assert find_annotation_in_container(dict[str, Literal["a", "b"]], Target) == (None, [])
+    assert find_annotation_in_container(dict[str, Literal["a", "b"]], Target) == (
+        None,
+        [],
+    )
 
 
 def test_bytes_to_human_readable_terabytes():

@@ -29,6 +29,7 @@ import pytest
 from pydantic import ValidationError
 
 from nodescraper.connection.inband.inband import CommandArtifact
+from nodescraper.enums import EventPriority
 from nodescraper.enums.executionstatus import ExecutionStatus
 from nodescraper.enums.systeminteraction import SystemInteractionLevel
 from nodescraper.plugins.generic_collection import (
@@ -43,6 +44,15 @@ from nodescraper.plugins.generic_collection import (
 
 @pytest.fixture
 def collector(system_info, conn_mock):
+    return GenericCollectionCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.INTERACTIVE,
+        connection=conn_mock,
+    )
+
+
+@pytest.fixture
+def passive_collector(system_info, conn_mock):
     return GenericCollectionCollector(
         system_info=system_info,
         system_interaction_level=SystemInteractionLevel.PASSIVE,
@@ -188,6 +198,222 @@ def test_collect_stores_stdout_when_disabled(collector):
     _, data = collector.collect_data(args)
 
     assert data.results[0].stdout is None
+
+
+def test_passive_run_skips_commands_without_a_declared_level(passive_collector):
+    passive_collector._run_sut_cmd = MagicMock()
+    args = GenericCollectionCollectorArgs(
+        commands=[CommandSpec(name="write_probe", command="touch /tmp/probe")]
+    )
+
+    result, data = passive_collector.collect_data(args)
+
+    passive_collector._run_sut_cmd.assert_not_called()
+    assert result.status == ExecutionStatus.WARNING
+    assert result.message.startswith("Generic collection: 0/1 commands succeeded, 1 skipped")
+    assert data.results[0].skipped is True
+    assert data.results[0].success is False
+    assert data.results[0].exit_code is None
+    assert (
+        data.results[0].skip_reason == "system_interaction_level is PASSIVE (requires INTERACTIVE)"
+    )
+
+
+def test_passive_run_runs_commands_declared_passive(passive_collector):
+    passive_collector._run_sut_cmd = MagicMock(
+        return_value=CommandArtifact(exit_code=0, stdout="linux\n", stderr="", command="uname -s")
+    )
+    args = GenericCollectionCollectorArgs(
+        commands=[
+            CommandSpec(name="kernel_os", command="uname -s", required_interaction_level="PASSIVE"),
+            CommandSpec(name="write_probe", command="touch /tmp/probe"),
+        ]
+    )
+
+    result, data = passive_collector.collect_data(args)
+
+    passive_collector._run_sut_cmd.assert_called_once_with("uname -s", sudo=False, timeout=300)
+    assert result.status == ExecutionStatus.WARNING
+    assert result.message.startswith("Generic collection: 1/2 commands succeeded, 1 skipped")
+    assert [command_result.skipped for command_result in data.results] == [False, True]
+
+
+def test_collection_default_level_applies_and_per_command_level_overrides(passive_collector):
+    passive_collector._run_sut_cmd = MagicMock(
+        return_value=CommandArtifact(exit_code=0, stdout="", stderr="", command="id")
+    )
+    args = GenericCollectionCollectorArgs(
+        required_interaction_level="PASSIVE",
+        commands=[
+            CommandSpec(name="user_id", command="id"),
+            CommandSpec(
+                name="write_probe",
+                command="touch /tmp/probe",
+                required_interaction_level="INTERACTIVE",
+            ),
+        ],
+    )
+
+    _, data = passive_collector.collect_data(args)
+
+    passive_collector._run_sut_cmd.assert_called_once_with("id", sudo=False, timeout=300)
+    assert [command_result.skipped for command_result in data.results] == [False, True]
+
+
+def test_collector_without_an_interaction_level_runs_as_interactive(system_info, conn_mock):
+    collector = GenericCollectionCollector(
+        system_info=system_info,
+        system_interaction_level=None,
+        connection=conn_mock,
+    )
+    collector._run_sut_cmd = MagicMock(
+        return_value=CommandArtifact(exit_code=0, stdout="ok\n", stderr="", command="echo ok")
+    )
+
+    result, data = collector.collect_data(
+        GenericCollectionCollectorArgs(commands=[CommandSpec(name="echo_ok", command="echo ok")])
+    )
+
+    assert collector.system_interaction_level == SystemInteractionLevel.INTERACTIVE
+    assert result.status == ExecutionStatus.OK
+    assert data.results[0].success is True
+
+
+def test_interactive_run_skips_disruptive_commands(collector):
+    collector._run_sut_cmd = MagicMock()
+    args = GenericCollectionCollectorArgs(
+        commands=[
+            CommandSpec(
+                name="reload_driver",
+                command="modprobe -r example",
+                required_interaction_level="DISRUPTIVE",
+            )
+        ]
+    )
+
+    result, data = collector.collect_data(args)
+
+    collector._run_sut_cmd.assert_not_called()
+    assert result.status == ExecutionStatus.WARNING
+    assert (
+        data.results[0].skip_reason
+        == "system_interaction_level is INTERACTIVE (requires DISRUPTIVE)"
+    )
+
+
+def test_disruptive_run_runs_every_command(system_info, conn_mock):
+    disruptive_collector = GenericCollectionCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.DISRUPTIVE,
+        connection=conn_mock,
+    )
+    disruptive_collector._run_sut_cmd = MagicMock(
+        return_value=CommandArtifact(exit_code=0, stdout="", stderr="", command="id")
+    )
+    args = GenericCollectionCollectorArgs(
+        commands=[
+            CommandSpec(name="user_id", command="id", required_interaction_level="PASSIVE"),
+            CommandSpec(name="write_probe", command="touch /tmp/probe"),
+            CommandSpec(
+                name="reload_driver",
+                command="modprobe -r example",
+                required_interaction_level="DISRUPTIVE",
+            ),
+        ]
+    )
+
+    result, data = disruptive_collector.collect_data(args)
+
+    assert result.status == ExecutionStatus.OK
+    assert disruptive_collector._run_sut_cmd.call_count == 3
+    assert not any(command_result.skipped for command_result in data.results)
+
+
+def test_skipped_command_logs_a_warning_event(passive_collector):
+    passive_collector._run_sut_cmd = MagicMock()
+    args = GenericCollectionCollectorArgs(
+        commands=[CommandSpec(name="write_probe", command="touch /tmp/probe")]
+    )
+
+    result, _ = passive_collector.collect_data(args)
+
+    skip_events = [event for event in result.events if event.description.startswith("Skipped")]
+    assert len(skip_events) == 1
+    assert skip_events[0].priority == EventPriority.WARNING
+    assert skip_events[0].data["required_interaction_level"] == "INTERACTIVE"
+    assert skip_events[0].data["system_interaction_level"] == "PASSIVE"
+
+
+def test_failed_command_outranks_skipped_commands(passive_collector):
+    passive_collector._run_sut_cmd = MagicMock(
+        return_value=CommandArtifact(exit_code=1, stdout="", stderr="failed", command="false")
+    )
+    args = GenericCollectionCollectorArgs(
+        commands=[
+            CommandSpec(name="false_cmd", command="false", required_interaction_level="PASSIVE"),
+            CommandSpec(name="write_probe", command="touch /tmp/probe"),
+        ]
+    )
+
+    result, _ = passive_collector.collect_data(args)
+
+    assert result.status == ExecutionStatus.ERROR
+    assert result.message.startswith("Generic collection: 0/2 commands succeeded, 1 skipped")
+
+
+def test_collector_args_default_to_the_conservative_interaction_level():
+    assert (
+        GenericCollectionCollectorArgs().required_interaction_level
+        == SystemInteractionLevel.INTERACTIVE
+    )
+    assert CommandSpec(name="user_id", command="id").required_interaction_level is None
+
+
+@pytest.mark.parametrize("level", list(SystemInteractionLevel))
+def test_collector_args_accept_every_system_interaction_level(level):
+    assert (
+        CommandSpec(
+            name="user_id", command="id", required_interaction_level=level
+        ).required_interaction_level
+        is level
+    )
+    assert (
+        GenericCollectionCollectorArgs(
+            required_interaction_level=level.name.lower()
+        ).required_interaction_level
+        is level
+    )
+
+
+def test_collector_args_reject_unknown_interaction_level():
+    with pytest.raises(ValidationError):
+        GenericCollectionCollectorArgs(required_interaction_level="ROOT")
+    with pytest.raises(ValidationError):
+        CommandSpec(name="user_id", command="id", required_interaction_level="ROOT")
+
+
+def test_result_without_an_exit_code_is_rejected_unless_skipped():
+    with pytest.raises(ValidationError, match="exit_code is required"):
+        CommandCollectionResult(name="user_id", command="id", success=True)
+
+    skipped_result = CommandCollectionResult(
+        name="user_id",
+        command="id",
+        success=False,
+        skipped=True,
+        skip_reason="system_interaction_level is PASSIVE (requires INTERACTIVE)",
+    )
+    assert skipped_result.exit_code is None
+
+
+def test_saved_data_without_an_exit_code_is_rejected_unless_skipped():
+    saved_result = {"name": "user_id", "command": "id", "success": True}
+
+    with pytest.raises(ValidationError, match="exit_code is required"):
+        GenericCollectionDataModel(results=[saved_result])
+
+    data = GenericCollectionDataModel(results=[{**saved_result, "exit_code": 0}])
+    assert data.results[0].exit_code == 0
 
 
 def test_collector_args_reject_plain_string_commands():

@@ -27,8 +27,7 @@
 
 import pytest
 
-from nodescraper.enums.eventcategory import EventCategory
-from nodescraper.enums.eventpriority import EventPriority
+from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
 from nodescraper.plugins.inband.pcie.analyzer_args import PcieAnalyzerArgs
 from nodescraper.plugins.inband.pcie.pcie_analyzer import PcieAnalyzer
 from nodescraper.plugins.inband.pcie.pcie_data import (
@@ -329,7 +328,9 @@ def test_nothing_collected_returns_early(analyzer):
 def test_nic_checks_skipped_when_other_devices_not_collected(analyzer):
     """exp_nic_count without collect_all_devices warns instead of reporting 0 NICs."""
     gpu = _cfg_with_class(
-        _CLASS_PROCESSING_ACCEL, vendor_id=analyzer.system_info.vendorid_ep, device_id=0x74A1
+        _CLASS_PROCESSING_ACCEL,
+        vendor_id=analyzer.system_info.vendorid_ep,
+        device_id=0x74A1,
     )
     data = PcieDataModel(pcie_cfg_space={"0000:01:00.0": gpu}, other_pcie_cfg_space=None)
 
@@ -344,7 +345,9 @@ def test_nic_count_mismatch_when_collected_but_none_found(analyzer):
     """An empty (but collected) other_pcie_cfg_space is a real 0-NIC result."""
     data = PcieDataModel(pcie_cfg_space={}, vf_pcie_cfg_space={}, other_pcie_cfg_space={})
     gpu = _cfg_with_class(
-        _CLASS_PROCESSING_ACCEL, vendor_id=analyzer.system_info.vendorid_ep, device_id=0x74A1
+        _CLASS_PROCESSING_ACCEL,
+        vendor_id=analyzer.system_info.vendorid_ep,
+        device_id=0x74A1,
     )
     data.pcie_cfg_space["0000:01:00.0"] = gpu
 
@@ -386,6 +389,167 @@ def test_gen6_nic_link_speed_supported(analyzer):
     assert _LINK_EXCEPTION not in descriptions
     assert _LINK_SPEED_ERR not in descriptions
     assert _LINK_WIDTH_ERR not in descriptions
+
+
+_GPU_BDF = "0000:01:00.0"
+
+
+def _gen6_gpu_cfg(analyzer) -> PcieCfgSpace:
+    """Build an AMD GPU (e.g. MI455) config space with a Gen6 x16 link supporting gens 1-6."""
+    gpu = _cfg_with_class(
+        _CLASS_PROCESSING_ACCEL,
+        vendor_id=analyzer.system_info.vendorid_ep,
+        device_id=0x74A1,
+    )
+    gpu.type_0_configuration.status.val = 0
+    return _add_pcie_exp(gpu, _LNK_STAT_GEN6_X16, _LNK_CAP2_GENS_1_6)
+
+
+def test_gen6_gpu_link_speed_supported(analyzer):
+    """A Gen6 GPU link (pcie_cfg_space + exp_speed) is decoded instead of raising a KeyError."""
+    data = PcieDataModel(pcie_cfg_space={_GPU_BDF: _gen6_gpu_cfg(analyzer)})
+
+    result = analyzer.analyze_data(data, PcieAnalyzerArgs(exp_speed=6, exp_width=16))
+
+    descriptions = _descriptions(result)
+    assert _INVALID_INPUT not in descriptions
+    assert _LINK_EXCEPTION not in descriptions
+    assert _LINK_SPEED_ERR not in descriptions
+    assert _LINK_WIDTH_ERR not in descriptions
+    # Only warnings for the extended caps this bare config space lacks remain.
+    assert result.status != ExecutionStatus.ERROR
+    assert not [e for e in result.events if e.priority >= EventPriority.ERROR]
+
+
+def test_gen6_gpu_link_reports_mismatch_not_exception(analyzer):
+    """MI455 with the default exp_speed=5: the Gen6 GPU link is reported as a speed
+    mismatch, not as an exception while checking link status."""
+    data = PcieDataModel(pcie_cfg_space={_GPU_BDF: _gen6_gpu_cfg(analyzer)})
+
+    result = analyzer.analyze_data(data, PcieAnalyzerArgs())
+
+    assert _LINK_EXCEPTION not in _descriptions(result)
+    speed_events = [e for e in result.events if e.description == _LINK_SPEED_ERR]
+    assert len(speed_events) == 1
+    assert speed_events[0].category == EventCategory.IO.value
+    assert speed_events[0].priority == EventPriority.ERROR
+    assert speed_events[0].data["bdf"] == _GPU_BDF
+    assert speed_events[0].data["current_speed"] == 6
+    assert speed_events[0].data["expected_speed"] == 5
+    assert result.status == ExecutionStatus.ERROR
+
+
+_CAP_NOT_FOUND = "not found in a Cfg Space"
+_INCONSISTENT = "has inconsistent values"
+_CAP_CHECKS_SKIPPED = (
+    "Capability structure checks skipped: extended PCIe config space was not collected"
+)
+
+
+_NIC_CAP_MISSING = "NIC link check skipped devices with no PCI Express capability"
+
+
+def _header_only_gpus(analyzer, extended_config_collected=False) -> PcieDataModel:
+    """Two AMD GPUs as read with lspci -x: the 64-byte header and no capability structures."""
+    config_space_by_bdf = {}
+    for bdf in ("0000:01:00.0", "0000:02:00.0"):
+        config_space = _cfg_with_class(
+            _CLASS_PROCESSING_ACCEL, vendor_id=analyzer.system_info.vendorid_ep, device_id=0x75C1
+        )
+        config_space.type_0_configuration.status.val = 0
+        config_space_by_bdf[bdf] = config_space
+    return PcieDataModel(
+        pcie_cfg_space=config_space_by_bdf, extended_config_collected=extended_config_collected
+    )
+
+
+def _reload_as_legacy_saved_data(data: PcieDataModel) -> PcieDataModel:
+    """Round-trip through JSON without extended_config_collected, as in data saved
+    before the field existed."""
+    return PcieDataModel.model_validate_json(
+        data.model_dump_json(exclude={"extended_config_collected"})
+    )
+
+
+def _assert_cap_checks_skipped(result):
+    descriptions = _descriptions(result)
+    assert not [description for description in descriptions if _CAP_NOT_FOUND in description]
+    assert not [description for description in descriptions if _INCONSISTENT in description]
+    skipped = [event for event in result.events if event.description == _CAP_CHECKS_SKIPPED]
+    assert len(skipped) == 1
+    assert skipped[0].priority == EventPriority.INFO
+    assert not [event for event in result.events if event.priority >= EventPriority.WARNING]
+
+
+def test_missing_caps_not_reported_without_extended_config(analyzer):
+    """Without the extended config space, missing capability structures are expected:
+    no per-structure warnings and no 'inconsistent values', just one INFO skip event."""
+    result = analyzer.analyze_data(_header_only_gpus(analyzer), PcieAnalyzerArgs())
+
+    _assert_cap_checks_skipped(result)
+
+
+def test_missing_caps_reported_with_extended_config(analyzer):
+    """When the extended config space was read, missing capability structures still warn."""
+    data = _header_only_gpus(analyzer, extended_config_collected=True)
+
+    result = analyzer.analyze_data(data, PcieAnalyzerArgs())
+
+    descriptions = _descriptions(result)
+    for cap in ("PcieExp", "ECapAer", "ECap16Gt", "ECapSecpci"):
+        assert f"Capability Structure {cap} {_CAP_NOT_FOUND}" in descriptions
+    assert "PCIe device 0x75c1 has inconsistent values" in descriptions
+    assert _CAP_CHECKS_SKIPPED not in descriptions
+
+
+def test_extended_config_collected_unknown_for_legacy_saved_data():
+    """Data saved before the field existed may hold a header-only (lspci -x) or a full
+    (lspci -xxxx) dump, so its coverage is unknown rather than assumed."""
+    data = _reload_as_legacy_saved_data(PcieDataModel(pcie_cfg_space={}))
+
+    assert data.extended_config_collected is None
+
+
+def test_legacy_header_only_dump_skips_cap_checks(analyzer):
+    """Legacy data with no capability structure anywhere is treated as header-only."""
+    data = _reload_as_legacy_saved_data(_header_only_gpus(analyzer))
+
+    result = analyzer.analyze_data(data, PcieAnalyzerArgs())
+
+    _assert_cap_checks_skipped(result)
+
+
+def test_legacy_full_dump_reports_missing_caps(analyzer):
+    """Legacy data with capability structures is treated as a full dump, so a missing
+    extended capability (here AER) is still reported."""
+    data = _header_only_gpus(analyzer)
+    for config_space in data.pcie_cfg_space.values():
+        _add_pcie_exp(config_space, _LNK_STAT_GEN5_X16, _LNK_CAP2_GENS_1_5)
+    data = _reload_as_legacy_saved_data(data)
+
+    result = analyzer.analyze_data(data, PcieAnalyzerArgs())
+
+    descriptions = _descriptions(result)
+    assert f"Capability Structure ECapAer {_CAP_NOT_FOUND}" in descriptions
+    assert f"Capability Structure PcieExp {_CAP_NOT_FOUND}" not in descriptions
+    assert _CAP_CHECKS_SKIPPED not in descriptions
+
+
+@pytest.mark.parametrize("extended_config_collected", [False, True])
+def test_header_only_nic_cap_warning_follows_extended_config(analyzer, extended_config_collected):
+    """A NIC without a PCI Express capability is only reported when the extended config
+    space was read; the NIC count check runs either way."""
+    data = PcieDataModel(
+        pcie_cfg_space={},
+        other_pcie_cfg_space={_NIC_BDF: _cfg_with_class(_CLASS_NETWORK)},
+        extended_config_collected=extended_config_collected,
+    )
+
+    result = analyzer.analyze_data(data, PcieAnalyzerArgs(exp_nic_count=1, exp_nic_speed=5))
+
+    descriptions = _descriptions(result)
+    assert (_NIC_CAP_MISSING in descriptions) is extended_config_collected
+    assert _NIC_COUNT_MATCH in descriptions
 
 
 def test_width_only_check_does_not_report_speed(analyzer):
@@ -476,7 +640,9 @@ def test_amd_gpu_in_other_cfg_space_bucketed_as_gpu(analyzer):
     """An AMD GPU that was collected with the other devices (e.g. its GPU-path
     lookup failed) is still bucketed as a GPU, not as a NIC or OTHER."""
     gpu = _cfg_with_class(
-        _CLASS_PROCESSING_ACCEL, vendor_id=analyzer.system_info.vendorid_ep, device_id=0x74A1
+        _CLASS_PROCESSING_ACCEL,
+        vendor_id=analyzer.system_info.vendorid_ep,
+        device_id=0x74A1,
     )
     data = PcieDataModel(pcie_cfg_space={}, other_pcie_cfg_space={"0000:01:00.0": gpu})
 

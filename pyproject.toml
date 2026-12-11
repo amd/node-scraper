@@ -53,7 +53,9 @@ nodescraper = ["py.typed"]
 node-scraper = "nodescraper.cli:cli_entry"
 
 [project.entry-points."nodescraper.plugins"]
+AmcOobGenericCollectionPlugin = "nodescraper.plugins.generic_collection.amc_plugin:AmcOobGenericCollectionPlugin"
 AmcRedfishDiagPlugin = "nodescraper.plugins.ooband.amc_redfish_diag.amc_diag_plugin:AmcRedfishDiagPlugin"
+AmcRedfishSensorPlugin = "nodescraper.plugins.ooband.redfish_sensors.amc_sensor_plugin:AmcRedfishSensorPlugin"
 AmcRedfishEndpointPlugin = "nodescraper.plugins.ooband.redfish_endpoint.endpoint_plugin:AmcRedfishEndpointPlugin"
 AmcRedfishEventLogPlugin = "nodescraper.plugins.ooband.redfish_event_log.event_log_plugin:AmcRedfishEventLogPlugin"
 AmcRedfishInventoryPlugin = "nodescraper.plugins.ooband.redfish_inventory.inventory_plugin:AmcRedfishInventoryPlugin"
@@ -61,6 +63,7 @@ AmcJournalctlPlugin = "nodescraper.plugins.ooband.bmc_journalctl.bmc_journalctl_
 AmdSmiFlavorPlugin = "nodescraper.plugins.inband.amdsmi.amdsmi_flavor_plugin:AmdSmiFlavorPlugin"
 AmdSmiPlugin = "nodescraper.plugins.inband.amdsmi.amdsmi_plugin:AmdSmiPlugin"
 BmcJournalctlPlugin = "nodescraper.plugins.ooband.bmc_journalctl.bmc_journalctl_plugin:BmcJournalctlPlugin"
+BmcRedfishSensorPlugin = "nodescraper.plugins.ooband.redfish_sensors.bmc_sensor_plugin:BmcRedfishSensorPlugin"
 BiosPlugin = "nodescraper.plugins.inband.bios.bios_plugin:BiosPlugin"
 BmcFruPlugin = "nodescraper.plugins.ooband.bmc_fru_plugin.fru_plugin:BmcFruPlugin"
 CmdlinePlugin = "nodescraper.plugins.inband.cmdline.cmdline_plugin:CmdlinePlugin"
@@ -72,7 +75,9 @@ FabricsPlugin = "nodescraper.plugins.inband.fabrics.fabrics_plugin:FabricsPlugin
 GenericCollectionPlugin = "nodescraper.plugins.generic_collection.inband_plugin:GenericCollectionPlugin"
 JournalPlugin = "nodescraper.plugins.inband.journal.journal_plugin:JournalPlugin"
 KernelModulePlugin = "nodescraper.plugins.inband.kernel_module.kernel_module_plugin:KernelModulePlugin"
+DmesgTriagePlugin = "nodescraper.plugins.inband.dmesg_triage.dmesg_triage_plugin:DmesgTriagePlugin"
 KernelPlugin = "nodescraper.plugins.inband.kernel.kernel_plugin:KernelPlugin"
+LogServicesPlugin = "nodescraper.plugins.ooband.redfish_log_services.log_services_plugin:LogServicesPlugin"
 MemoryPlugin = "nodescraper.plugins.inband.memory.memory_plugin:MemoryPlugin"
 Mi4xxServiceabilityPlugin = "nodescraper.plugins.serviceability.mi4xx.serviceability_plugin_mi4xx:Mi4xxServiceabilityPlugin"
 NetworkPlugin = "nodescraper.plugins.inband.network.network_plugin:NetworkPlugin"

@@ -32,8 +32,8 @@ import requests
 from pydantic import ValidationError
 
 from nodescraper.connection.redfish import (
+    AmcRedfishSshProxyConnectionManager,
     RedfishGetResult,
-    RedfishSshProxyConnectionManager,
 )
 from nodescraper.connection.redfish.ssh_proxy_connection import (
     SshProxyRedfishConnection,
@@ -171,7 +171,7 @@ def test_plugin_registers_collector():
 
 
 def test_amc_inventory_plugin_uses_the_ssh_proxy():
-    assert AmcRedfishInventoryPlugin.CONNECTION_TYPE is RedfishSshProxyConnectionManager
+    assert AmcRedfishInventoryPlugin.CONNECTION_TYPE is AmcRedfishSshProxyConnectionManager
     assert AmcRedfishInventoryPlugin.COLLECTOR is RedfishInventoryCollector
     assert AmcRedfishInventoryPlugin.DATA_MODEL is RedfishInventoryPlugin.DATA_MODEL
     assert AmcRedfishInventoryPlugin.COLLECTOR_ARGS is RedfishInventoryCollectorArgs

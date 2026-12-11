@@ -76,92 +76,89 @@ def field_hex_val_validator(value: Optional[str]) -> Optional[int]:
     return int(value, 16)
 
 
+# fmt: off
 class CapabilityEnum(Enum):
     """This enum holds the capability IDs for PCI Configuration Space"""
 
-    BASE_REGISTER = 0x00  # Null Capability
-    PM = 0x01  # PCI Power Management Interface
-    AGP = 0x02  # AGP
-    VPD = 0x03  # VPD
-    SLOTID = 0x04  # Slot Identification
-    MSI = 0x05  # MSI
-    COMPACT_PCI_HS = 0x06  # CompactPCI Hot Swap
-    PCIX = 0x07  # PCI-X
-    HYPERTRANS = 0x08  # HyperTransport
-    VENDOR = 0x09  # Vendor-specific
-    DEBUG_PORT = 0x0A  # Debug Port
-    COMPACT_PCI_CENTRAL = 0x0B  # CompactPCI Central Resource Control
-    PCI_HP = 0x0C  # PCI Hot Plug
-    PCI_BRIDGE = 0x0D  # PCI Bridge Subsstem ID
-    AGP_8X = 0x0E  # AGP 8x y
-    SECURE_DEV = 0x0F  # Secure Device
-    PCIE_EXP = 0x10  # PCI Express
-    MSIX = 0x11  # MSI-X
-    SATA = 0x12  # Serial ATA Data/Index
-    AF = 0x13  # Advanced Features
-    EA = 0x14  # Enhanced Allocation .
-    FPB = 0x15  # Flattening Portal Bridge (FPB)
+    BASE_REGISTER       =  0x00  # Null Capability
+    PM                  =  0x01  # PCI Power Management Interface
+    AGP                 =  0x02  # AGP
+    VPD                 =  0x03  # VPD
+    SLOTID              =  0x04  # Slot Identification
+    MSI                 =  0x05  # MSI
+    COMPACT_PCI_HS      =  0x06  # CompactPCI Hot Swap
+    PCIX                =  0x07  # PCI-X
+    HYPERTRANS          =  0x08  # HyperTransport
+    VENDOR              =  0x09  # Vendor-specific
+    DEBUG_PORT          =  0x0A  # Debug Port
+    COMPACT_PCI_CENTRAL =  0x0B  # CompactPCI Central Resource Control
+    PCI_HP              =  0x0C  # PCI Hot Plug
+    PCI_BRIDGE          =  0x0D  # PCI Bridge Subsstem ID
+    AGP_8X              =  0x0E  # AGP 8x y
+    SECURE_DEV          =  0x0F  # Secure Device
+    PCIE_EXP            =  0x10  # PCI Express
+    MSIX                =  0x11  # MSI-X
+    SATA                =  0x12  # Serial ATA Data/Index
+    AF                  =  0x13  # Advanced Features
+    EA                  =  0x14  # Enhanced Allocation .
+    FPB                 =  0x15  # Flattening Portal Bridge (FPB)
+# fmt: on
 
 
-MAX_CAP_ID = max(cap_id.value for cap_id in CapabilityEnum)
-
-
+# fmt: off
 class ExtendedCapabilityEnum(Enum):
     """This enum holds the extended capability IDs for PCI Configuration Space"""
 
-    NULL = 0x0000  # Null Capability
-    AER = 0x0001  # Advanced Error Reporting Extended
-    VCEC = 0x0002  # Virtual Channel Extended Capability
-    DSN = 0x0003  # Device Serial Number Extended Capability
-    PWR_BUDGET = 0x0004  # Power Budgeting Extended Capability
-    LNK_DCLR = 0x0005  # Root Complex Link Declaration Extended Capability
-    LNK_CEC = 0x0006  # Root Complex Internal Link Control Extended Capability
-    RCECOLL = 0x0007  # Root Complex Event Collector Endpoint Association Extended Capability
-    MFVC = 0x0008  # Multi-Function Virtual Channel Extended Capability
-    VC2 = 0x0009  # Virtual Channel Extended Capability
-    RCRB = 0x000A  # RCRB Header Extended Capability
-    VNDR = 0x000B  # Vendor-specific Extended Capability
-    CAC = 0x000C  # Configuration Access Correlation Extended Capability
-    ACS = 0x000D  # ACS Extended Capability
-    ARI = 0x000E  # ARI Extended Capability (ARI)
-    ATS = 0x000F  # ATS Extended Capability
-    SRIOV = 0x0010  # SR-IOV Extended Capability
-    MRIOV = 0x0011  # MR-IOV Extended Capability (MR-IOV) Must not implement.
-    MULTCAST = 0x0012  # Multicast Extended Capability
-    PAGE_REQ = 0x0013  # Page Request Extended Capability (PRI)
-    AMD = 0x0014  # Reserved for AMD
-    RBAR = 0x0015  # Resizable BAR Extended Capability
-    DPA = 0x0016  # Dynamic Power Allocation Extended Capability (DPA)
-    TPH = 0x0017  # TPH Requester Extended Capability
-    LTR = (
-        0x0018  # LTR Extended Capability . LTR is controlled using Function 0 which is never a VF.
-    )
-    SPCI = 0x0019  # Secondary PCI Express Extended Capability
-    PMUX = 0x001A  # PMUX Extended Capability . PMUX is controlled using Function 0 which is never a VF.
-    PASID = 0x001B  # PASID Extended Capability
-    LN = 0x001C  # LN Requester Extended Capability (LNR)
-    DPC = 0x001D  # DPC Extended Capability.
-    L1PM = 0x001E  # L1 PM Substates Extended Capability . L1 PM Substates is controlled using Function 0 which is never a VF.
-    PTM = 0x001F  # Precision Time Management Extended Capability (PTM)
-    MPCIE = 0x0020  # PCI Express over M-PHY Extended Capability (M-PCIe)
-    FRS = 0x0021  # FRS Queueing Extended Capability
-    RTR = 0x0022  # Readiness Time Reporting Extended Capability
-    DVENDR = 0x0023  # Designated vendor-specific Extended Capability
-    VFBAR = 0x0024  # VF Resizable BAR Extended Capability
-    DLF = 0x0025  # Data Link Feature Extended Capability .
-    PL_16GT = 0x0026  # Physical Layer 16.0 GT/s Extended Capability
-    LM = 0x0027  # Lane Margining at the Receiver Extended Capability
-    HID = 0x0028  # Hierarchy ID Extended Capability
-    NPEM = 0x0029  # Native PCIe Enclosure Management Extended Capability (NPEM)
-    PL_32GT = 0x002A  # Physical Layer 32.0 GT/s Extended Capability
-    ALT_PROTOCOL = 0x002B  # Alternate Protocol Extended Capability
-    SFI = 0x002C  # System Firmware Intermediary (SFI)Extended Capability
-    DOE = 0x2E  # 	0x2e	 Data Object Exchange
-    IDE = 0x2F  # 	0x2f	Integrity and Data Encryption (IDE)
-    INT_DOE = 0x30  # 	0x30	Integrity and Data Encryption
-
-
-MAX_ECAP_ID = max(cap_id.value for cap_id in ExtendedCapabilityEnum)
+    NULL         =  0x0000  # Null Capability
+    AER          =  0x0001  # Advanced Error Reporting Extended
+    VCEC         =  0x0002  # Virtual Channel Extended Capability
+    DSN          =  0x0003  # Device Serial Number Extended Capability
+    PWR_BUDGET   =  0x0004  # Power Budgeting Extended Capability
+    LNK_DCLR     =  0x0005  # Root Complex Link Declaration Extended Capability
+    LNK_CEC      =  0x0006  # Root Complex Internal Link Control Extended Capability
+    RCECOLL      =  0x0007  # Root Complex Event Collector Endpoint Association Extended Capability
+    MFVC         =  0x0008  # Multi-Function Virtual Channel Extended Capability
+    VC2          =  0x0009  # Virtual Channel Extended Capability
+    RCRB         =  0x000A  # RCRB Header Extended Capability
+    VNDR         =  0x000B  # Vendor-specific Extended Capability
+    CAC          =  0x000C  # Configuration Access Correlation Extended Capability
+    ACS          =  0x000D  # ACS Extended Capability
+    ARI          =  0x000E  # ARI Extended Capability (ARI)
+    ATS          =  0x000F  # ATS Extended Capability
+    SRIOV        =  0x0010  # SR-IOV Extended Capability
+    MRIOV        =  0x0011  # MR-IOV Extended Capability (MR-IOV) Must not implement.
+    MULTCAST     =  0x0012  # Multicast Extended Capability
+    PAGE_REQ     =  0x0013  # Page Request Extended Capability (PRI)
+    AMD          =  0x0014  # Reserved for AMD
+    RBAR         =  0x0015  # Resizable BAR Extended Capability
+    DPA          =  0x0016  # Dynamic Power Allocation Extended Capability (DPA)
+    TPH          =  0x0017  # TPH Requester Extended Capability
+    LTR          =  0x0018  # LTR Extended Capability . LTR is controlled using Function 0 which is never a VF.
+    SPCI         =  0x0019  # Secondary PCI Express Extended Capability
+    PMUX         =  0x001A  # PMUX Extended Capability . PMUX is controlled using Function 0 which is never a VF.
+    PASID        =  0x001B  # PASID Extended Capability
+    LN           =  0x001C  # LN Requester Extended Capability (LNR)
+    DPC          =  0x001D  # DPC Extended Capability.
+    L1PM         =  0x001E  # L1 PM Substates Extended Capability . L1 PM Substates is controlled using Function 0 which is never a VF.
+    PTM          =  0x001F  # Precision Time Management Extended Capability (PTM)
+    MPCIE        =  0x0020  # PCI Express over M-PHY Extended Capability (M-PCIe)
+    FRS          =  0x0021  # FRS Queueing Extended Capability
+    RTR          =  0x0022  # Readiness Time Reporting Extended Capability
+    DVENDR       =  0x0023  # Designated vendor-specific Extended Capability
+    VFBAR        =  0x0024  # VF Resizable BAR Extended Capability
+    DLF          =  0x0025  # Data Link Feature Extended Capability .
+    PL_16GT      =  0x0026  # Physical Layer 16.0 GT/s Extended Capability
+    LM           =  0x0027  # Lane Margining at the Receiver Extended Capability
+    HID          =  0x0028  # Hierarchy ID Extended Capability
+    NPEM         =  0x0029  # Native PCIe Enclosure Management Extended Capability (NPEM)
+    PL_32GT      =  0x002A  # Physical Layer 32.0 GT/s Extended Capability
+    ALT_PROTOCOL =  0x002B  # Alternate Protocol Extended Capability
+    SFI          =  0x002C  # System Firmware Intermediary (SFI)Extended Capability
+    DOE          =  0x002E  # Data Object Exchange
+    IDE          =  0x002F  # Integrity and Data Encryption (IDE)
+    INT_DOE      =  0x0030  # Integrity and Data Encryption
+    PL_64GT      =  0x0031  # Physical Layer 64.0 GT/s Extended Capability
+# fmt: on
 
 
 class PcieBitField(BaseModel):
@@ -1820,6 +1817,60 @@ class ECap32Gts(PcieCapStructure):
     eq_ctl_32gt_31: EqCtl32Gt0 = EqCtl32Gt0(offset=0x3F, desc="32GT/s Equalization Control 31")
 
 
+class Phy64GtEcapHdr(PcieRegister):
+    """Extended Capability for 64.0 GT/s Physical Layer"""
+
+    offset: int = 0x00
+    width: int = 32
+    desc: str = "7.7.7.1 Physical Layer 64.0 GT/s Extended Capability Header (Offset 00h)"
+    pcie_ecap_id: PcieBitField = PcieBitField(
+        bit_mask=0x0000FFFF, desc="PCI Express Extended Capability ID"
+    )
+    cap_ver: PcieBitField = PcieBitField(bit_mask=0x000F0000, desc="Capability Version")
+    nxt_cap_offset: PcieBitField = PcieBitField(bit_mask=0xFFF00000, desc="Next Capability Offset")
+
+
+# Bit layout follows pciutils ls-ecaps.c cap_phy_64gt() / lib/header.h PCI_64GT_STATUS_*
+class Phy64GtStatReg(PcieRegister):
+    """Register for 64.0 GT/s Status"""
+
+    offset: int = 0x0C
+    width: int = 32
+    desc: str = "7.7.7.4 64.0 GT/s Status Register (Offset 0Ch)"
+    eq_64gt_cpl: PcieBitField = PcieBitField(
+        bit_mask=(1 << 0), desc="Equalization 64.0 GT/s Complete"
+    )
+    eq_64gt_ph1_success: PcieBitField = PcieBitField(
+        bit_mask=(1 << 1), desc="Equalization 64.0 GT/s Phase 1 Successful"
+    )
+    eq_64gt_ph2_success: PcieBitField = PcieBitField(
+        bit_mask=(1 << 2), desc="Equalization 64.0 GT/s Phase 2 Successful"
+    )
+    eq_64gt_ph3_success: PcieBitField = PcieBitField(
+        bit_mask=(1 << 3), desc="Equalization 64.0 GT/s Phase 3 Successful"
+    )
+    lnk_eq_req_64gt: PcieBitField = PcieBitField(
+        bit_mask=(1 << 4), desc="Link Equalization Request 64.0 GT/s"
+    )
+    tx_precoding_on: PcieBitField = PcieBitField(bit_mask=(1 << 5), desc="Transmitter Precoding On")
+    tx_precoding_req: PcieBitField = PcieBitField(
+        bit_mask=(1 << 6), desc="Transmitter Precode Request"
+    )
+    no_eq_needed_rcvd: PcieBitField = PcieBitField(
+        bit_mask=(1 << 7), desc="No Equalization Needed Received"
+    )
+
+
+class ECap64Gts(PcieCapStructure):
+    """Extended Capability for 64.0 GT/s Physical Layer"""
+
+    cap_id: ClassVar[Enum] = ExtendedCapabilityEnum.PL_64GT
+    offset: int = 0x00
+    desc: str = "7.7.7 Physical Layer 64.0 GT/s Extended Capability"
+    header: Phy64GtEcapHdr = Phy64GtEcapHdr()
+    status: Phy64GtStatReg = Phy64GtStatReg()
+
+
 class ECapAltProtocol(PcieCapStructure):
     """Extended Capability for Alternate Protocol"""
 
@@ -1946,7 +1997,8 @@ class PcieCfgSpace(BaseModel):
     @field_validator("cap_structure", mode="before")
     @classmethod
     def validate_cap_structure(
-        cls, cap_in: Dict[Union[int, str, CapabilityEnum], SerializeAsAny[PcieCapStructure]]
+        cls,
+        cap_in: Dict[Union[int, str, CapabilityEnum], SerializeAsAny[PcieCapStructure]],
     ) -> Dict[CapabilityEnum, PcieCapStructure]:
         """This adjust's a generic PcieCapStructure dict into a specific PcieCapStructure and therefore populating all registers and fields"""
         return cls.conform_json_dict_to_cap_struct(cap_in, CapabilityEnum)  # type: ignore[arg-type, return-value]
@@ -2011,6 +2063,10 @@ class PcieDataModel(DataModel):
     - other_pcie_cfg_space: A dictionary of PCIe cfg space for PCI devices not on the GPU path
       (e.g. NICs, NVMe/storage, management controllers). None unless the
       collector is run with collect_all_devices=True.
+    - extended_config_collected: True when the full 4096-byte config space was read
+      (lspci -xxxx / ESXi lspci -e). False when only the 64-byte header was read
+      (lspci -x), in which case no capability structures are present. None when
+      unknown, e.g. data saved before this field existed, which may hold either.
     - lspci_verbose: Verbose collection of PCIe data
     - lspci_verbose_tree: Tree view of PCIe data
     - lspci_path: Path view of PCIe data for the GPUs
@@ -2022,3 +2078,4 @@ class PcieDataModel(DataModel):
     pcie_cfg_space: Dict[BdfStr, PcieCfgSpace]
     vf_pcie_cfg_space: Optional[Dict[BdfStr, PcieCfgSpace]] = None
     other_pcie_cfg_space: Optional[Dict[BdfStr, PcieCfgSpace]] = None
+    extended_config_collected: Optional[bool] = None

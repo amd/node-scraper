@@ -23,12 +23,21 @@
 # SOFTWARE.
 #
 ###############################################################################
+import copy
+import json
 import unittest
+from pathlib import Path
+from typing import Any, get_args, get_origin
 from unittest.mock import MagicMock
+
+from paramiko import PKey
+from pydantic import BaseModel, SecretStr
 
 from nodescraper.connection.inband.inbandmanager import InBandConnectionManager
 from nodescraper.connection.inband.inbandremote import RemoteShell
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
+from nodescraper.connection.oob_rest.oob_rest_params import OobRestConnectionParams
+from nodescraper.connection.oob_ssh.amc_params import AmcInBandConnectionParams
 from nodescraper.connection.oob_ssh.oob_ssh_connection_manager import (
     OobSshConnectionManager,
 )
@@ -36,6 +45,7 @@ from nodescraper.connection.redfish.redfish_connection import RedfishConnection
 from nodescraper.connection.redfish.redfish_manager import RedfishConnectionManager
 from nodescraper.connection.redfish.redfish_params import RedfishConnectionParams
 from nodescraper.connection.redfish.ssh_proxy_manager import (
+    AmcRedfishSshProxyConnectionManager,
     RedfishSshProxyConnectionManager,
 )
 from nodescraper.connection.redfish.ssh_proxy_params import (
@@ -43,7 +53,8 @@ from nodescraper.connection.redfish.ssh_proxy_params import (
 )
 from nodescraper.enums import ExecutionStatus, SystemLocation
 from nodescraper.interfaces.connectionmanager import ConnectionManager
-from nodescraper.models import SystemInfo, TaskResult
+from nodescraper.models import ConnectionParams, SystemInfo, TaskResult
+from nodescraper.pluginregistry import default_registry
 
 
 class DummyConnection:
@@ -247,6 +258,7 @@ class TestConnectionArgsModelClassVar(unittest.TestCase):
             InBandConnectionManager: SSHConnectionParams,
             RedfishConnectionManager: RedfishConnectionParams,
             RedfishSshProxyConnectionManager: RedfishSshProxyConnectionParams,
+            AmcRedfishSshProxyConnectionManager: RedfishSshProxyConnectionParams,
             OobSshConnectionManager: RedfishConnectionParams,
         }
         for manager_cls, model in expected.items():
@@ -289,6 +301,26 @@ class TestConnectionArgsModelClassVar(unittest.TestCase):
         self.assertIsInstance(manager.connection_args, RedfishSshProxyConnectionParams)
         self.assertEqual(manager.connection_args.max_workers, 2)
 
+    def test_amc_ssh_proxy_dict_args_converted_to_model(self):
+        manager = AmcRedfishSshProxyConnectionManager(
+            system_info=self.system_info,
+            connection_args={"host": "", "ssh": {"hostname": "", "username": ""}, "max_workers": 2},
+        )
+        self.assertIsInstance(manager, RedfishSshProxyConnectionManager)
+        self.assertIsInstance(manager.connection_args, RedfishSshProxyConnectionParams)
+        self.assertEqual(manager.connection_args.max_workers, 2)
+
+    def test_amc_ssh_proxy_registered_under_its_own_name(self):
+        connection_managers = default_registry().connection_managers
+        self.assertIs(
+            connection_managers["AmcRedfishSshProxyConnectionManager"],
+            AmcRedfishSshProxyConnectionManager,
+        )
+        self.assertIs(
+            connection_managers["RedfishSshProxyConnectionManager"],
+            RedfishSshProxyConnectionManager,
+        )
+
     def test_model_instance_passed_through_unchanged(self):
         params = SSHConnectionParams(hostname="host1", username="user1")
         manager = InBandConnectionManager(system_info=self.system_info, connection_args=params)
@@ -316,10 +348,6 @@ class TestConnectionArgsModelClassVar(unittest.TestCase):
             InBandConnectionManager(system_info=self.system_info, connection_args={"port": 22})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestConnectionManagerAnnotations(unittest.TestCase):
     """Type annotations on the base connection manager must be resolvable."""
 
@@ -330,3 +358,181 @@ class TestConnectionManagerAnnotations(unittest.TestCase):
         hints = typing.get_type_hints(ConnectionManager.__init__)
 
         self.assertIn("task_result_hooks", hints)
+
+
+MASK = "**********"
+SENTINEL = "sentinel-secret"
+CONNECTION_ALL = Path(__file__).resolve().parents[3] / "examples" / "connection_all.json"
+
+# (manager, path) of every secret in examples/connection_all.json
+EXAMPLE_SECRET_PATHS = {
+    ("RedfishConnectionManager", ("password",)),
+    ("RedfishConnectionManager", ("targets", 0, "password")),
+    ("RedfishConnectionManager", ("targets", 1, "password")),
+    ("RedfishSshProxyConnectionManager", ("targets", 0, "ssh", "password")),
+    ("RedfishSshProxyConnectionManager", ("targets", 1, "ssh", "password")),
+    ("AmcInBandConnectionManager", ("bmc_ssh", "password")),
+    ("AmcInBandConnectionManager", ("amc_password",)),
+    ("OobRestConnectionManager", ("password",)),
+}
+
+
+def _lookup(value: Any, path: tuple) -> Any:
+    for part in path:
+        value = value[part]
+    return value
+
+
+def _assert_input_values_kept(original: Any, scrubbed: Any, path: tuple, secrets: set) -> None:
+    """Every value set in the example file is kept in the JSON dump, except the secret paths."""
+    if path in secrets:
+        return
+    if isinstance(original, dict):
+        for key, value in original.items():
+            _assert_input_values_kept(value, scrubbed[key], path + (key,), secrets)
+    elif isinstance(original, list):
+        assert len(scrubbed) == len(original), path
+        for idx, value in enumerate(original):
+            _assert_input_values_kept(value, scrubbed[idx], path + (idx,), secrets)
+    else:
+        assert scrubbed == original, f"{path}: {scrubbed!r} != {original!r}"
+
+
+def test_example_connection_config_json_dump_masks_secrets():
+    with open(CONNECTION_ALL, encoding="utf-8") as f:
+        example = json.load(f)
+    original = copy.deepcopy(example)
+    managers = default_registry().connection_managers
+
+    scrubbed = {
+        name: managers[name].CONNECTION_ARGS_MODEL.model_validate(cfg).model_dump(mode="json")
+        for name, cfg in example.items()
+    }
+
+    assert "placeholder" not in json.dumps(scrubbed)
+    for manager, path in EXAMPLE_SECRET_PATHS:
+        assert _lookup(scrubbed[manager], path) == MASK, (manager, path)
+    for name, cfg in original.items():
+        secrets = {path for manager, path in EXAMPLE_SECRET_PATHS if manager == name}
+        if name == "OobRestConnectionManager":
+            # login_payload_extra is Sensitive: the whole value is masked
+            secrets.add(("login_payload_extra",))
+        _assert_input_values_kept(cfg, scrubbed[name], (), secrets)
+    assert scrubbed["OobRestConnectionManager"]["login_payload_extra"] == MASK
+    assert scrubbed["InBandConnectionManager"]["key_filename"] == "/path/to/private/key"
+    assert example == original
+
+
+def _ssh_kwargs() -> dict:
+    return {
+        "hostname": "bmc.example.com",
+        "username": "admin",
+        "password": SENTINEL,
+        "pkey": MagicMock(spec=PKey),
+    }
+
+
+# A minimal instance per connection args model, with every secret field (nested ones too) set
+MINIMAL_ARGS_FACTORIES = {
+    SSHConnectionParams: lambda: SSHConnectionParams(**_ssh_kwargs()),
+    RedfishConnectionParams: lambda: RedfishConnectionParams(
+        host="bmc.example.com",
+        password=SecretStr(SENTINEL),
+        targets=[RedfishConnectionParams(host="bmc-b.example.com", password=SecretStr(SENTINEL))],
+    ),
+    RedfishSshProxyConnectionParams: lambda: RedfishSshProxyConnectionParams(
+        targets=[
+            RedfishSshProxyConnectionParams(
+                host="test_host", ssh=SSHConnectionParams(**_ssh_kwargs())
+            )
+        ]
+    ),
+    AmcInBandConnectionParams: lambda: AmcInBandConnectionParams(
+        bmc_ssh=SSHConnectionParams(**_ssh_kwargs()),
+        amc_username="admin",
+        amc_password=SecretStr(SENTINEL),
+    ),
+    OobRestConnectionParams: lambda: OobRestConnectionParams(
+        host="controller.example.com",
+        username="admin",
+        password=SecretStr(SENTINEL),
+        login_payload_extra={"tenant": SENTINEL},
+    ),
+}
+
+
+def _has_secret(annotation: Any) -> bool:
+    if isinstance(annotation, type) and issubclass(annotation, SecretStr):
+        return True
+    return (
+        any(_has_secret(arg) for arg in get_args(annotation)) if get_origin(annotation) else False
+    )
+
+
+def _assert_secret_fields_masked(model: BaseModel, scrubbed: Any, path: str) -> None:
+    """Walk the model and its JSON-mode dump together.
+
+    Every SecretStr field that is set must be masked.
+    """
+    for name, field in type(model).model_fields.items():
+        value = getattr(model, name)
+        if value is None:
+            continue
+        if _has_secret(field.annotation) and isinstance(value, SecretStr):
+            assert scrubbed[name] == MASK, f"{path}.{name}"
+        elif isinstance(value, BaseModel):
+            _assert_secret_fields_masked(value, scrubbed[name], f"{path}.{name}")
+        elif isinstance(value, list):
+            for idx, item in enumerate(value):
+                if isinstance(item, BaseModel):
+                    _assert_secret_fields_masked(item, scrubbed[name][idx], f"{path}.{name}[{idx}]")
+
+
+def test_every_registered_connection_args_model_json_dump_masks_secrets():
+    checked = set()
+    for name, manager in default_registry().connection_managers.items():
+        model_cls = getattr(manager, "CONNECTION_ARGS_MODEL", None)
+        if model_cls is None:
+            continue
+        assert (
+            model_cls in MINIMAL_ARGS_FACTORIES
+        ), f"{name}: add a minimal {model_cls.__name__} to MINIMAL_ARGS_FACTORIES"
+        model = MINIMAL_ARGS_FACTORIES[model_cls]()
+        assert isinstance(model, ConnectionParams), name
+
+        scrubbed = model.model_dump(mode="json")
+
+        assert isinstance(scrubbed, dict)
+        dumped = json.dumps(scrubbed)
+        assert SENTINEL not in dumped, f"{name}: secret leaked in {dumped}"
+        _assert_secret_fields_masked(model, scrubbed, model_cls.__name__)
+        checked.add(model_cls)
+    assert checked
+
+
+def test_registered_connection_args_models_subclass_connection_params():
+    # The five params classes are imported at the top of this module from their original
+    # module paths, which keeps those import paths covered.
+    for model_cls in (
+        SSHConnectionParams,
+        RedfishConnectionParams,
+        RedfishSshProxyConnectionParams,
+        AmcInBandConnectionParams,
+        OobRestConnectionParams,
+    ):
+        assert issubclass(model_cls, ConnectionParams), model_cls
+        assert issubclass(model_cls, BaseModel), model_cls
+
+    checked = 0
+    for name, manager in default_registry().connection_managers.items():
+        model_cls = getattr(manager, "CONNECTION_ARGS_MODEL", None)
+        if model_cls is None:
+            continue
+        assert issubclass(model_cls, ConnectionParams), name
+        assert issubclass(model_cls, BaseModel), name
+        checked += 1
+    assert checked > 0
+
+
+if __name__ == "__main__":
+    unittest.main()

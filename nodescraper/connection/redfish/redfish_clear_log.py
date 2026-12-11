@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional, Sequence
+from typing import NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel
 
@@ -60,6 +60,20 @@ class ClearLogResult(BaseModel):
     error: Optional[str] = None
 
 
+class DiscoveredLogService(NamedTuple):
+    """A Redfish LogService resource found below Systems or Managers."""
+
+    path: str
+    data: dict
+
+
+class LogServiceDiscovery(NamedTuple):
+    """Discovered LogServices plus whether discovery covered everything it tried to read."""
+
+    services: list[DiscoveredLogService]
+    complete: bool
+
+
 def _odata_id_to_path(odata_id: str, base_url: str) -> str:
     """Normalize an @odata.id value to a relative path (no leading slash).
 
@@ -81,6 +95,38 @@ def _odata_id_to_path(odata_id: str, base_url: str) -> str:
 
         s = urlparse(s).path or "/"
     return s.lstrip("/")
+
+
+def _get_collection(
+    conn: RedfishConnection, path: str, log: logging.Logger
+) -> tuple[Optional[dict], bool]:
+    """Read a Redfish collection, logging failed or truncated discovery.
+
+    Returns:
+        (body, complete). A 404 is treated as an absent collection, not an incomplete one.
+    """
+    result = conn.run_get_paged(path)
+    if not result.success or result.data is None:
+        message = f"LogService discovery: GET {path} failed: {result.error or result.status_code}"
+        if result.status_code == 404:
+            log.debug(message)
+            return None, True
+        log.warning(message)
+        return None, False
+    if not result.pages_complete:
+        log.warning("LogService discovery: pagination stopped early for %s", path)
+        return result.data, False
+    body = result.data
+    reported = result.advertised_count
+    if reported is None:
+        try:
+            reported = int(body.get("Members@odata.count") or 0)
+        except (TypeError, ValueError):
+            reported = 0
+    if reported > len(body.get(RF_MEMBERS) or []):
+        log.warning("LogService discovery: %s returned fewer members than advertised", path)
+        return body, False
+    return body, True
 
 
 def _parse_clear_endpoint(svc_data: dict) -> Optional[ClearLogEndpoint]:
@@ -107,13 +153,26 @@ def _parse_clear_endpoint(svc_data: dict) -> Optional[ClearLogEndpoint]:
     return None
 
 
-def discover_clear_log_endpoints(
+def discover_log_services(
     conn: RedfishConnection,
     roots: Sequence[str] = ("Systems", "Managers"),
     member_ids: Optional[dict[str, list[str]]] = None,
     logger: Optional[logging.Logger] = None,
-) -> list[ClearLogEndpoint]:
-    """Walk Redfish Systems/Managers LogServices to find ClearLog action endpoints.
+) -> list[DiscoveredLogService]:
+    """Walk Redfish Systems/Managers and return their LogService resources.
+
+    See discover_log_services_with_status for the variant that also reports completeness.
+    """
+    return discover_log_services_with_status(conn, roots, member_ids, logger).services
+
+
+def discover_log_services_with_status(
+    conn: RedfishConnection,
+    roots: Sequence[str] = ("Systems", "Managers"),
+    member_ids: Optional[dict[str, list[str]]] = None,
+    logger: Optional[logging.Logger] = None,
+) -> LogServiceDiscovery:
+    """Walk Redfish Systems/Managers and return their LogService resources.
 
     For each root, either walks the collection or uses explicit member IDs.
     Follows the same discovery pattern as ARC's RedfishTool._discover_log_services.
@@ -126,12 +185,15 @@ def discover_clear_log_endpoints(
         logger: Logger instance.
 
     Returns:
-        List of discovered ClearLogEndpoint objects.
+        LogServiceDiscovery with the discovered service paths and resource bodies, and
+        ``complete=False`` if any collection or service read failed (other than a 404)
+        or a collection was truncated.
     """
     log = logger or _module_logger
     api_root = (getattr(conn, "api_root", None) or "redfish/v1").strip("/")
     base_url = getattr(conn, "base_url", "")
-    endpoints: list[ClearLogEndpoint] = []
+    services: list[DiscoveredLogService] = []
+    complete = True
     ids_map = member_ids or {}
 
     for root in roots:
@@ -139,24 +201,11 @@ def discover_clear_log_endpoints(
         if explicit_ids is not None:
             members = [{RF_ODATA_ID: f"/{api_root}/{root}/{mid}"} for mid in explicit_ids]
         else:
-            try:
-                root_data = conn.get_response(f"/{api_root}/{root}")
-                if not root_data.ok:
-                    log.debug(
-                        "LogService discovery: GET %s/%s returned %s",
-                        api_root,
-                        root,
-                        root_data.status_code,
-                    )
-                    continue
-                try:
-                    root_body = root_data.json()
-                except Exception:
-                    continue
-                members = (root_body or {}).get(RF_MEMBERS) or []
-            except RedfishConnectionError as exc:
-                log.debug("LogService discovery: failed to GET %s/%s: %s", api_root, root, exc)
+            root_body, root_complete = _get_collection(conn, f"/{api_root}/{root}", log)
+            complete = complete and root_complete
+            if root_body is None:
                 continue
+            members = root_body.get(RF_MEMBERS) or []
 
         for member in members:
             if not isinstance(member, dict):
@@ -167,18 +216,12 @@ def discover_clear_log_endpoints(
                 continue
 
             ls_path = f"/{member_path}/{_LOG_SERVICES_SEGMENT}"
-            try:
-                ls_resp = conn.get_response(ls_path)
-                if not ls_resp.ok:
-                    continue
-                try:
-                    ls_body = ls_resp.json()
-                except Exception:
-                    continue
-            except RedfishConnectionError:
+            ls_body, ls_complete = _get_collection(conn, ls_path, log)
+            complete = complete and ls_complete
+            if ls_body is None:
                 continue
 
-            for ls_member in (ls_body or {}).get(RF_MEMBERS) or []:
+            for ls_member in ls_body.get(RF_MEMBERS) or []:
                 if not isinstance(ls_member, dict):
                     continue
                 ls_odata = ls_member.get(RF_ODATA_ID, "")
@@ -188,24 +231,72 @@ def discover_clear_log_endpoints(
 
                 try:
                     svc_resp = conn.get_response(f"/{ls_svc_path}")
-                    if not svc_resp.ok:
-                        continue
-                    try:
-                        svc_data = svc_resp.json()
-                    except Exception:
-                        continue
-                except RedfishConnectionError:
+                except RedfishConnectionError as connection_error:
+                    log.warning(
+                        "LogService discovery: could not read /%s: %s",
+                        ls_svc_path,
+                        connection_error,
+                    )
+                    complete = False
+                    continue
+                if svc_resp.status_code == 404:
+                    log.debug("LogService discovery: /%s not found", ls_svc_path)
+                    continue
+                if not svc_resp.ok:
+                    log.warning(
+                        "LogService discovery: GET /%s returned %s",
+                        ls_svc_path,
+                        svc_resp.status_code,
+                    )
+                    complete = False
+                    continue
+                try:
+                    svc_data = svc_resp.json()
+                except ValueError as parse_error:
+                    log.warning(
+                        "LogService discovery: /%s is not valid JSON: %s",
+                        ls_svc_path,
+                        parse_error,
+                    )
+                    complete = False
                     continue
 
-                endpoint = _parse_clear_endpoint(svc_data)
-                if endpoint is not None:
-                    endpoints.append(endpoint)
-                    log.debug(
-                        "Discovered ClearLog endpoint: %s (OverWritePolicy=%s)",
-                        endpoint.path,
-                        endpoint.overwrite_policy,
+                if not isinstance(svc_data, dict):
+                    log.warning(
+                        "LogService discovery: %s did not return a JSON object", ls_svc_path
                     )
+                    complete = False
+                    continue
+                services.append(DiscoveredLogService(path=ls_svc_path, data=svc_data))
 
+    if not services:
+        log.debug("No LogServices discovered in %s", list(roots))
+    return LogServiceDiscovery(services=services, complete=complete)
+
+
+def discover_clear_log_endpoints(
+    conn: RedfishConnection,
+    roots: Sequence[str] = ("Systems", "Managers"),
+    member_ids: Optional[dict[str, list[str]]] = None,
+    logger: Optional[logging.Logger] = None,
+) -> list[ClearLogEndpoint]:
+    """Walk Redfish Systems/Managers LogServices to find ClearLog action endpoints."""
+    log = logger or _module_logger
+    endpoints: list[ClearLogEndpoint] = []
+    for service in discover_log_services(
+        conn,
+        roots=roots,
+        member_ids=member_ids,
+        logger=log,
+    ):
+        endpoint = _parse_clear_endpoint(service.data)
+        if endpoint is not None:
+            endpoints.append(endpoint)
+            log.debug(
+                "Discovered ClearLog endpoint: %s (OverWritePolicy=%s)",
+                endpoint.path,
+                endpoint.overwrite_policy,
+            )
     if not endpoints:
         log.debug("No ClearLog endpoints discovered in %s", list(roots))
     return endpoints

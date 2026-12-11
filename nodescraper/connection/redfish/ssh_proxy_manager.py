@@ -385,6 +385,15 @@ class RedfishSshProxyConnectionManager(
             )
 
 
+class AmcRedfishSshProxyConnectionManager(RedfishSshProxyConnectionManager):
+    """The same SSH proxy as RedfishSshProxyConnectionManager under its own connection-config key.
+
+    Connection config is keyed by manager class name, so one run can hold two proxy blocks:
+    RedfishSshProxyConnectionManager for one Redfish service behind the BMC and this manager
+    for another (the AMC). Behavior and parameters are inherited unchanged.
+    """
+
+
 def _proxy_target_key(target: RedfishSshProxyConnectionParams) -> str:
     """Return the target key, falling back to the SSH hostname.
 

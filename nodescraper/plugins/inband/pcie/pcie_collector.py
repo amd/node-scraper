@@ -43,8 +43,6 @@ from nodescraper.utils import get_all_subclasses, get_exception_details
 
 from .collector_args import PcieCollectorArgs
 from .pcie_data import (
-    MAX_CAP_ID,
-    MAX_ECAP_ID,
     CapabilityEnum,
     ExtendedCapabilityEnum,
     PcieCapStructure,
@@ -53,6 +51,24 @@ from .pcie_data import (
     Type0Configuration,
     Type1Configuration,
 )
+
+# Config space layout used by the capability walks, named as in Linux
+# include/uapi/linux/pci_regs.h and drivers/pci/.
+_STATUS_REGISTER = 0x06
+_STATUS_CAP_LIST = 0x10
+_HEADER_TYPE_REGISTER = 0x0E
+_HEADER_TYPE_CARDBUS = 2
+_CAPABILITY_LIST_POINTER = 0x34
+_CARDBUS_CAPABILITY_LIST_POINTER = 0x14
+_STD_HEADER_SIZE = 0x40
+_CFG_SPACE_SIZE = 0x100
+_CFG_SPACE_EXP_SIZE = 0x1000
+_PCIX_STATUS_MODE2 = 0xC0000000  # 266 MHz | 533 MHz capable
+_ALL_ONES_DWORD = 0xFFFFFFFF
+# Step limits that stop a looped chain: PCI_FIND_CAP_TTL and the most extended
+# caps (8 bytes minimum each) that fit in 0x100-0xFFF.
+_CAP_TTL = 48
+_EXT_CAP_TTL = (_CFG_SPACE_EXP_SIZE - _CFG_SPACE_SIZE) // 8
 
 
 class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
@@ -431,44 +447,68 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         cap_pointer: int,
         cap_data: Optional[Dict[int, int]] = None,
     ):
-        """Obtain capability structure by parsing the hex dump for capability pointers
+        """Walk the extended capability list the way the Linux kernel does
+        (``pci_find_next_ext_capability`` / ``pci_cfg_space_size_ext``).
 
+        The walk returns nothing when the dump has no extended config space, the
+        first header is 0 or all ones, or the extended space just repeats the
+        first 256 bytes (``pci_ext_cfg_is_aliased``). It stops at a pointer below
+        0x100, an all-ones header, or after a bounded number of steps so a looped
+        chain cannot run forever. IDs this plugin doesn't model are skipped and the
+        walk continues past them.
+
+        Parameters
+        ----------
         config_data : List[int]
             A list of int's representing the hex dump from lspci -x or sudo lspci -xxxx
         cap_pointer : int
-            The hex value of a Capability pointer or 0x34 for the first cap pointer
+            Offset of the first extended capability header, normally 0x100
         cap_data : Optional[dict[int, int]], optional
             A dictionary of capability pointers, by default None
 
-        returns
+        Returns
         -------
         cap_data : Dict[int, int]
-            A list of capability pointers, key is the cap_id and value is the cap_pointer use CapabilityEnum(cap_id) to get the Name
+            Extended capability pointers, key is the cap_id and value is the cap_pointer use ExtendedCapabilityEnum(cap_id) to get the Name
         """
         if cap_data is None:
             cap_data = {}
-        if cap_pointer >= len(config_data) or cap_pointer + 1 >= len(config_data):
-            # prevent an illegal access to the list
+        if cap_pointer + 4 > len(config_data) or self._is_ext_cfg_aliased(config_data):
             return cap_data
-        cap_id = config_data[cap_pointer] + (config_data[cap_pointer + 1] << 8)
-        if cap_id > MAX_ECAP_ID:
-            # Break if the cap_id is greater than the max extended cap id
-            self._log_event(
-                category=EventCategory.IO,
-                description=f"Invalid Capability ID detected {cap_id}",
-                priority=EventPriority.ERROR,
-                data={"cap_id": cap_id},
-            )
-            return {}
-        cap_data[cap_id] = cap_pointer
-        if cap_pointer + 3 >= len(config_data):
+        header = self.read_register(32, cap_pointer, config_data)
+        if header in (0, _ALL_ONES_DWORD):
             return cap_data
-        next_cap_pointer = (config_data[cap_pointer + 2] & 0xF0) >> 4
-        next_cap_pointer += config_data[cap_pointer + 3] << 4
-        if next_cap_pointer == 0:
-            return cap_data
-        else:
-            return self.extended_cap_finder(config_data, next_cap_pointer, cap_data)
+        known_ecap_ids = {cap_id.value for cap_id in ExtendedCapabilityEnum}
+        for _ in range(_EXT_CAP_TTL):
+            cap_id = header & 0xFFFF
+            if cap_id in known_ecap_ids:
+                # The first instance wins, like pci_find_ext_capability.
+                cap_data.setdefault(cap_id, cap_pointer)
+            else:
+                self.logger.debug(
+                    "Skipping unknown extended capability id 0x%X at offset 0x%X",
+                    cap_id,
+                    cap_pointer,
+                )
+            cap_pointer = (header >> 20) & 0xFFC
+            if cap_pointer < _CFG_SPACE_SIZE or cap_pointer + 4 > len(config_data):
+                break
+            header = self.read_register(32, cap_pointer, config_data)
+            if header == _ALL_ONES_DWORD:
+                break
+        return cap_data
+
+    def _is_ext_cfg_aliased(self, config_data: List[int]) -> bool:
+        """True if every 256-byte block of the extended config space starts with the
+        vendor/device ID dword, i.e. the device has no extended config space and the
+        reads wrap around to offset 0 (Linux ``pci_ext_cfg_is_aliased``)."""
+        if len(config_data) < _CFG_SPACE_EXP_SIZE:
+            return False
+        vendor_device_dword = self.read_register(32, 0, config_data)
+        return all(
+            self.read_register(32, block_offset, config_data) == vendor_device_dword
+            for block_offset in range(_CFG_SPACE_SIZE, _CFG_SPACE_EXP_SIZE, _CFG_SPACE_SIZE)
+        )
 
     def cap_finder(
         self,
@@ -476,7 +516,13 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         cap_pointer: int,
         cap_data: Optional[Dict[int, int]] = None,
     ):
-        """Obtain capability structure by parsing the hex dump for capability pointers
+        """Walk the standard capability list the way the Linux kernel does
+        (``pci_find_capability`` / ``__pci_find_next_cap_ttl``).
+
+        The walk returns nothing when the Capabilities List bit in the Status
+        register is clear. It stops at a pointer below 0x40, an ID of 0xFF, or
+        after a bounded number of steps so a looped chain cannot run forever. IDs
+        this plugin doesn't model are skipped and the walk continues past them.
 
         Parameters
         ----------
@@ -490,33 +536,53 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         Returns
         -------
         cap_data : Dict[int, int]
-            A list of extended apability pointers, key is the cap_id and value is the cap_pointer use ExtendedCapabilityEnum(cap_id) to get the Name
+            Capability pointers, key is the cap_id and value is the cap_pointer use CapabilityEnum(cap_id) to get the Name
         """
         if cap_data is None:
             cap_data = {}
 
-        if cap_pointer == 0x34:
-            # Special case for ths first cap pointer, this one doesn't have an associated cap_id so just move on
-            return self.cap_finder(config_data, config_data[0x34], cap_data)
-        if cap_pointer >= len(config_data) or cap_pointer + 1 >= len(config_data):
-            # prevent an illegal access to the list
-            return cap_data
-        cap_id = config_data[cap_pointer]
-        if cap_id > MAX_CAP_ID:
-            # Break if the cap_id is greater than the max cap id
-            self._log_event(
-                category=EventCategory.IO,
-                description=f"Invalid Capability ID detected {cap_id}",
-                priority=EventPriority.ERROR,
-                data={"cap_id": cap_id},
-            )
-            return {}
-        next_cap_pointer = config_data[cap_pointer + 1]
-        cap_data[cap_id] = cap_pointer
-        if next_cap_pointer == 0:
-            return cap_data
-        else:
-            return self.cap_finder(config_data, next_cap_pointer, cap_data)
+        if cap_pointer == _CAPABILITY_LIST_POINTER:
+            # The first pointer lives in the header and has no cap_id of its own.
+            if len(config_data) <= _CAPABILITY_LIST_POINTER:
+                return cap_data
+            if not self.read_register(16, _STATUS_REGISTER, config_data) & _STATUS_CAP_LIST:
+                return cap_data
+            header_type = config_data[_HEADER_TYPE_REGISTER] & 0x7F
+            if header_type == _HEADER_TYPE_CARDBUS:
+                cap_pointer = config_data[_CARDBUS_CAPABILITY_LIST_POINTER]
+            else:
+                cap_pointer = config_data[_CAPABILITY_LIST_POINTER]
+
+        known_cap_ids = {cap_id.value for cap_id in CapabilityEnum}
+        for _ in range(_CAP_TTL):
+            if cap_pointer < _STD_HEADER_SIZE:
+                break
+            cap_pointer &= ~3
+            if cap_pointer + 2 > len(config_data):
+                break
+            cap_id = config_data[cap_pointer]
+            if cap_id == 0xFF:
+                break
+            if cap_id in known_cap_ids:
+                # The first instance wins, like pci_find_capability.
+                cap_data.setdefault(cap_id, cap_pointer)
+            else:
+                self.logger.debug(
+                    "Skipping unknown capability id 0x%X at offset 0x%X", cap_id, cap_pointer
+                )
+            cap_pointer = config_data[cap_pointer + 1]
+        return cap_data
+
+    def _has_ext_cfg_space(self, config_data: List[int], cap_data: Dict[int, int]) -> bool:
+        """True if the device can have extended config space: it is PCI Express, or
+        PCI-X Mode 2 (266/533 MHz), as in Linux ``pci_cfg_space_size``."""
+        if CapabilityEnum.PCIE_EXP.value in cap_data:
+            return True
+        pcix_pointer = cap_data.get(CapabilityEnum.PCIX.value)
+        if pcix_pointer is None or pcix_pointer + 8 > len(config_data):
+            return False
+        pcix_status = self.read_register(32, pcix_pointer + 4, config_data)
+        return bool(pcix_status & _PCIX_STATUS_MODE2)
 
     def get_cap_struct(self, id: Enum) -> Optional[type[PcieCapStructure]]:
         for cap_struct in get_all_subclasses(PcieCapStructure):
@@ -1027,6 +1093,8 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
                 pcie_cfg_space=pcie_cfg_dict,
                 vf_pcie_cfg_space=vf_pcie_cfg_data,
                 other_pcie_cfg_space=other_pcie_cfg_data,
+                # show_lspci_hex only reads past the 64-byte header with sudo + extended
+                extended_config_collected=use_sudo and collect_extended_config,
             )
         except ValidationError as e:
             self._log_event(
@@ -1054,9 +1122,11 @@ class PcieCollector(InBandDataCollector[PcieDataModel, PcieCollectorArgs]):
         dict[int, int]
             A list of capability pointers, key is the cap_id and value is the cap_pointer
         """
-        cap = self.cap_finder(hex_dump, 0x34)
-        ecap = self.extended_cap_finder(hex_dump, 0x100)
-        return cap, ecap
+        capability_pointers = self.cap_finder(hex_dump, _CAPABILITY_LIST_POINTER)
+        if not self._has_ext_cfg_space(hex_dump, capability_pointers):
+            return capability_pointers, {}
+        extended_capability_pointers = self.extended_cap_finder(hex_dump, _CFG_SPACE_SIZE)
+        return capability_pointers, extended_capability_pointers
 
     def _collect_pcitool_tree(self) -> None:
         """Save the pcitool device tree when the tool is installed.

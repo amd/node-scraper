@@ -194,6 +194,9 @@ class GenericAnalyzer(DataAnalyzer[GenericCollectionDataModel, GenericAnalyzerAr
         return self.result
 
     def _evaluate_check(self, check: CommandCheck, result: CommandCollectionResult) -> list[str]:
+        if result.skipped:
+            return [f"command skipped: {result.skip_reason}"]
+
         failures: list[str] = []
 
         if not result.success and not check.allow_failure:

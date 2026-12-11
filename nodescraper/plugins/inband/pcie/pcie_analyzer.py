@@ -738,8 +738,14 @@ class PcieAnalyzer(DataAnalyzer):
                     },
                 )
 
-    def device_consistancy_chk(self, bdf_cfg_space_dict: Dict[BdfStr, PcieCfgSpace]):
-        """Checks that the configurable fields in the PCIe devices are all consistent"""
+    def device_consistancy_chk(
+        self,
+        bdf_cfg_space_dict: Dict[BdfStr, PcieCfgSpace],
+        log_missing_cap: bool = True,
+    ):
+        """Checks that the configurable fields in the PCIe devices are all consistent.
+        A BDF missing its PcieExp structure is reported as inconsistent only when
+        log_missing_cap is True."""
         # Build a dynamic map of device IDs to BDFs from the actual devices in the system
         dev_id_bdf_map: Dict[int, List[BdfStr]] = {}
 
@@ -773,7 +779,7 @@ class PcieAnalyzer(DataAnalyzer):
             for bdf in list_of_bdfs:
                 if bdf not in cap_struct_dict:
                     # Missing Capability structure for this BDF, skip it, log event at end
-                    log_event = True
+                    log_event = log_missing_cap
                     continue
                 pcie_exp = cap_struct_dict[bdf]
                 dev_ctrl_reg = pcie_exp.dev_ctrl_reg
@@ -799,11 +805,12 @@ class PcieAnalyzer(DataAnalyzer):
     def check_ecap_16gt_regs(
         self,
         bdf_cfg_space_dict: dict[BdfStr, PcieCfgSpace],
+        log_missing_cap: bool = True,
     ):
         """Acquires ECap16Gt capability structure and checks for instantaneous parity errors"""
         CAP_STRUCTURE = ECap16Gt
         bdf_ecap_16gt_dict = self.get_valid_cap_dict(
-            bdf_cfg_space_dict, CAP_STRUCTURE, log_event=True
+            bdf_cfg_space_dict, CAP_STRUCTURE, log_event=log_missing_cap
         )
         self.instantaneous_par_err_chk(bdf_cfg_space_dict=bdf_ecap_16gt_dict)
 
@@ -848,12 +855,13 @@ class PcieAnalyzer(DataAnalyzer):
         exp_max_payload_size: Optional[int] = None,
         exp_max_rd_req_size: Optional[int] = None,
         exp_ten_bit_tag_req_en: Optional[int] = None,
+        log_missing_cap: bool = True,
     ):
         """Checks the PCIe Express capability structure for errors"""
         CAP_STRUCTURE = PcieExp
 
         bdf_pcie_express_dict = self.get_valid_cap_dict(
-            bdf_cfg_space_dict, CAP_STRUCTURE, log_event=True
+            bdf_cfg_space_dict, CAP_STRUCTURE, log_event=log_missing_cap
         )
 
         if exp_max_payload_size is not None or exp_max_rd_req_size is not None:
@@ -984,6 +992,28 @@ class PcieAnalyzer(DataAnalyzer):
         return DEVICE_CATEGORY_OTHER
 
     @staticmethod
+    def _is_extended_config_collected(pcie_data: PcieDataModel) -> bool:
+        """Whether the capability area of the config space was collected.
+
+        Uses ``extended_config_collected`` when the collector recorded it. When it is
+        None (data saved before the field existed, collected with either lspci -x or
+        -xxxx), infer it: a header-only dump never yields a capability structure,
+        while a full dump yields one for every PCI Express device.
+        """
+        if pcie_data.extended_config_collected is not None:
+            return pcie_data.extended_config_collected
+        config_space_dicts = (
+            pcie_data.pcie_cfg_space,
+            pcie_data.vf_pcie_cfg_space or {},
+            pcie_data.other_pcie_cfg_space or {},
+        )
+        return any(
+            config_space.cap_structure or config_space.ecap_structure
+            for config_space_by_bdf in config_space_dicts
+            for config_space in config_space_by_bdf.values()
+        )
+
+    @staticmethod
     def _all_cfg_space(pcie_data: PcieDataModel) -> Dict[BdfStr, PcieCfgSpace]:
         """Merge the GPU (``pcie_cfg_space``) and other (``other_pcie_cfg_space``)
         config spaces into one dict. VFs are not included."""
@@ -1071,6 +1101,7 @@ class PcieAnalyzer(DataAnalyzer):
         buckets: Dict[str, List[BdfStr]],
         exp_nic_speed: Optional[int] = None,
         exp_nic_width: Optional[int] = None,
+        log_missing_cap: bool = True,
     ):
         """Check PCIe link speed/width for bucketed NIC devices.
 
@@ -1090,6 +1121,9 @@ class PcieAnalyzer(DataAnalyzer):
             Expected NIC link speed (generation). Skipped when None.
         exp_nic_width : Optional[int]
             Expected NIC link width in lanes. Skipped when None.
+        log_missing_cap : bool
+            Warn about NICs with no PCI Express capability. False when only the
+            config space header was collected, so the capability cannot be present.
         """
         if exp_nic_speed is None and exp_nic_width is None:
             return
@@ -1109,7 +1143,7 @@ class PcieAnalyzer(DataAnalyzer):
 
         nic_pcie_express_dict = self.get_valid_cap_dict(nic_cfg_space, PcieExp, log_event=False)
         missing = [bdf for bdf in nic_bdfs if bdf not in nic_pcie_express_dict]
-        if missing:
+        if missing and log_missing_cap:
             self._log_event(
                 category=EventCategory.IO,
                 description="NIC link check skipped devices with no PCI Express capability",
@@ -1219,12 +1253,37 @@ class PcieAnalyzer(DataAnalyzer):
                 priority=EventPriority.WARNING,
             )
 
+        # Without the extended config space only the 64-byte header was read, so every
+        # capability structure is absent by design: don't warn about each one missing.
+        log_missing_cap = self._is_extended_config_collected(pcie_data)
+        if not log_missing_cap:
+            self._log_event(
+                category=EventCategory.RUNTIME,
+                description=(
+                    "Capability structure checks skipped: extended PCIe config space "
+                    "was not collected"
+                ),
+                priority=EventPriority.INFO,
+                data={
+                    "skipped_checks": [
+                        "link speed/width",
+                        "PCIe Express errors and config",
+                        "AER",
+                        "16.0 GT/s parity",
+                        "Secondary PCIe lane errors",
+                        "device consistency",
+                    ],
+                    "extended_config_collected": pcie_data.extended_config_collected,
+                    "hint": "Run the PcieCollector with collect_extended_config=True",
+                },
+            )
+
         # Check every link in the PCIe configuration space for the expected capability structure,
         # but don't check VF since those will be 0
         bdf_pcie_express_dict = self.get_valid_cap_dict(
             pcie_data.pcie_cfg_space,
             PcieExp,
-            log_event=True,
+            log_event=log_missing_cap,
         )
         self.check_link_status(
             bdf_pcie_express_dict=bdf_pcie_express_dict,
@@ -1285,17 +1344,21 @@ class PcieAnalyzer(DataAnalyzer):
                 pcie_input_data.exp_max_payload_size.get(device_id_to_check),
                 pcie_input_data.exp_max_rd_req_size.get(device_id_to_check),
                 pcie_input_data.exp_ten_bit_tag_req_en.get(device_id_to_check),
+                log_missing_cap=log_missing_cap,
             )
 
         # run with vfs for AERs and PCIe EXP errors
         self.check_pcie_exp_capability_structure_errors(bdf_cfg_space_dict=ubb_data_with_vf)
-        self.check_ecap_aer_errors(bdf_cfg_space_dict=ubb_data_with_vf)
-        self.check_ecap_16gt_regs(bdf_cfg_space_dict=ubb_data)
-        self.check_ecap_sec_pci_regs(bdf_cfg_space_dict=ubb_data)
+        self.check_ecap_aer_errors(
+            bdf_cfg_space_dict=ubb_data_with_vf, log_missing_cap=log_missing_cap
+        )
+        self.check_ecap_16gt_regs(bdf_cfg_space_dict=ubb_data, log_missing_cap=log_missing_cap)
+        self.check_ecap_sec_pci_regs(bdf_cfg_space_dict=ubb_data, log_missing_cap=log_missing_cap)
 
         if amd_device_ids:
             self.device_consistancy_chk(
                 bdf_cfg_space_dict=ubb_data,
+                log_missing_cap=log_missing_cap,
             )
         else:
             self._log_event(
@@ -1338,6 +1401,7 @@ class PcieAnalyzer(DataAnalyzer):
                 buckets,
                 exp_nic_speed=pcie_input_data.exp_nic_speed,
                 exp_nic_width=pcie_input_data.exp_nic_width,
+                log_missing_cap=log_missing_cap,
             )
 
         # Error checks for the other devices. Link speed/width isn't checked here

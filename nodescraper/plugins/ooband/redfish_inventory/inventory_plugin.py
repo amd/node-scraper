@@ -27,7 +27,7 @@ from typing import Any, Optional, Union
 
 from nodescraper.base import OOBandDataPlugin
 from nodescraper.connection.redfish import (
-    RedfishSshProxyConnectionManager,
+    AmcRedfishSshProxyConnectionManager,
     collected_multi_target_data,
 )
 from nodescraper.enums import EventPriority
@@ -162,9 +162,9 @@ class AmcRedfishInventoryPlugin(RedfishInventoryPlugin):
     """Collect the same Redfish inventory through the BMC SSH proxy.
 
     Pair this with RedfishInventoryPlugin so one run reads the BMC on the direct
-    Redfish connection and the AMC on RedfishSshProxyConnectionManager. collection_args
+    Redfish connection and the AMC on AmcRedfishSshProxyConnectionManager. collection_args
     and analysis_args are the same for both plugins. Firmware comparison uses only the
     targets this plugin connected.
     """
 
-    CONNECTION_TYPE = RedfishSshProxyConnectionManager  # type: ignore[assignment]
+    CONNECTION_TYPE = AmcRedfishSshProxyConnectionManager  # type: ignore[assignment]

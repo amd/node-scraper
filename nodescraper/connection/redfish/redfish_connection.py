@@ -71,6 +71,10 @@ class RedfishGetResult(BaseModel):
     """Number of actual GET requests run_get_paged issued to produce this result (1 for a plain
     run_get or a first-page-only merge). Lets a caller with its own total-request safety cap
     (e.g. a discovery walk) charge the real request count a paged GET consumed, not just 1."""
+    advertised_count: Optional[int] = None
+    """Members@odata.count advertised by the first page. run_get_paged overwrites the merged
+    body's count with the number of members actually received, so this keeps the original total
+    for callers that must tell a short collection from a complete one."""
 
     def to_html_entry(self) -> dict:
         """Return a dict suitable for HTML command artifact rendering."""
@@ -415,6 +419,11 @@ class RedfishConnection:
 
         merged_members: list = list(first.data.get(RF_MEMBERS) or [])
         merged_data: dict = dict(first.data)
+        advertised_count: Optional[int]
+        try:
+            advertised_count = int(first.data[RF_MEMBERS_COUNT])
+        except (KeyError, TypeError, ValueError):
+            advertised_count = None
         pages_fetched = 1
         next_link: Optional[str] = first.data.get(RF_MEMBERS_NEXT_LINK)
         last_status_code = first.status_code
@@ -448,6 +457,7 @@ class RedfishConnection:
             data=merged_data,
             pages_complete=pages_complete,
             pages_fetched=pages_fetched,
+            advertised_count=advertised_count,
             status_code=last_status_code,
         )
 

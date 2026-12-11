@@ -46,6 +46,7 @@ class JournalEvent(TypedDict):
     count: int
     first_occurrence: Optional[datetime]
     last_occurrence: Optional[datetime]
+    timestamps: list[str]
 
 
 class JournalctlAnalyzer(DataAnalyzer[JournalctlData, JournalctlAnalyzerArgs]):
@@ -133,6 +134,7 @@ class JournalctlAnalyzer(DataAnalyzer[JournalctlData, JournalctlAnalyzerArgs]):
                     "count": 1,
                     "first_occurrence": entry.timestamp,
                     "last_occurrence": entry.timestamp,
+                    "timestamps": [entry.timestamp.isoformat()] if entry.timestamp else [],
                 }
             else:
                 event_data = event_map[entry]
@@ -144,6 +146,7 @@ class JournalctlAnalyzer(DataAnalyzer[JournalctlData, JournalctlAnalyzerArgs]):
                         event_data["first_occurrence"] = entry.timestamp
                     if last is None or entry.timestamp > last:
                         event_data["last_occurrence"] = entry.timestamp
+                    event_data["timestamps"].append(entry.timestamp.isoformat())
 
         for entry, event_data in event_map.items():
             self._log_event(

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic.networks import IPvAnyAddress
 
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
@@ -35,6 +35,7 @@ from nodescraper.connection.oob_ssh.bmc_relay import (
     DEFAULT_EXEC_RELAY_CMD,
     validate_exec_relay_cmd,
 )
+from nodescraper.models.connectionparams import ConnectionParams
 
 from .redfish_connection import DEFAULT_REDFISH_API_ROOT
 
@@ -44,8 +45,8 @@ from .redfish_connection import DEFAULT_REDFISH_API_ROOT
 ProxyChannelMode = Literal["direct-tcpip", "exec", "auto", "curl"]
 
 
-class RedfishSshProxyConnectionParams(BaseModel):
-    """Redfish over an SSH tunnel on the BMC to an AMC address reachable from that host.
+class RedfishSshProxyConnectionParams(ConnectionParams):
+    """Redfish over SSH: curl on the BMC to an AMC address reachable from that host.
 
     Single-target mode supplies host and ssh. Multi-target mode supplies targets,
     and each entry has its own ssh block, AMC host and channel_mode.

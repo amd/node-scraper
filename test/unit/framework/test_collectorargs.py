@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Optional
 
 import pytest
+from pydantic import SecretStr
 
 from nodescraper.models.collectorargs import CollectorArgs
 
@@ -28,3 +29,26 @@ def test_collector_args_dumps_none():
         "set_arg": "abc",
         "opt_arg": None,
     }
+
+
+class SecretCollectorArgs(CollectorArgs):
+    host: str = "test_host"
+    token: Optional[SecretStr] = None
+
+
+def test_collector_args_json_dump_keeps_values():
+    args = MyCollectorArgs(set_arg="abc")
+    assert args.model_dump(mode="json") == {"html_view": False, "set_arg": "abc", "opt_arg": None}
+
+
+def test_collector_args_json_dump_masks_secret_fields():
+    args = SecretCollectorArgs(token="sentinel-secret")
+
+    scrubbed = args.model_dump(mode="json")
+
+    assert scrubbed == {"html_view": False, "host": "test_host", "token": "**********"}
+    assert args.token is not None and args.token.get_secret_value() == "sentinel-secret"
+
+
+def test_collector_args_json_dump_keeps_unset_secret_as_none():
+    assert SecretCollectorArgs().model_dump(mode="json")["token"] is None

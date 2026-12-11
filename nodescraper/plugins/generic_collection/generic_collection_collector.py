@@ -26,10 +26,16 @@
 from typing import Optional
 
 from nodescraper.base import InBandDataCollector
-from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus, OSFamily
+from nodescraper.enums import (
+    EventCategory,
+    EventPriority,
+    ExecutionStatus,
+    OSFamily,
+    SystemInteractionLevel,
+)
 from nodescraper.models import TaskResult
 
-from .collector_args import GenericCollectionCollectorArgs
+from .collector_args import CommandSpec, GenericCollectionCollectorArgs
 from .generic_collection_data import CommandCollectionResult, GenericCollectionDataModel
 
 
@@ -42,9 +48,26 @@ class GenericCollectionCollector(
     SUPPORTED_OS_FAMILY: set[OSFamily] = {OSFamily.WINDOWS, OSFamily.LINUX, OSFamily.UNKNOWN}
 
     DOCUMENTATION_COLLECTION_ITEMS: tuple[str, ...] = (
-        "Runs each command from collection_args.commands on the target (in-band host or BMC over OOB SSH).",
+        "Runs each command from collection_args.commands on the target (in-band host, BMC, or AMC over OOB SSH).",
         "Commands are user-configured; there are no fixed CMD_* class fields.",
     )
+
+    @staticmethod
+    def _resolve_required_interaction_level(
+        command_specification: CommandSpec, args: GenericCollectionCollectorArgs
+    ) -> SystemInteractionLevel:
+        """Return the interaction level a configured command needs.
+
+        Args:
+            command_specification: The configured command.
+            args: Collector args that carry the default level.
+
+        Returns:
+            The level named by the command, or the collector default when the command sets none.
+        """
+        if command_specification.required_interaction_level is not None:
+            return command_specification.required_interaction_level
+        return args.required_interaction_level
 
     def collect_data(
         self, args: Optional[GenericCollectionCollectorArgs] = None
@@ -58,43 +81,80 @@ class GenericCollectionCollector(
             return self.result, None
 
         results: list[CommandCollectionResult] = []
-        for cmd_spec in args.commands:
-            command = cmd_spec.command.strip()
+        for command_specification in args.commands:
+            command = command_specification.command.strip()
             if not command:
                 continue
 
-            sudo = cmd_spec.sudo if cmd_spec.sudo is not None else args.sudo
-            timeout = cmd_spec.timeout if cmd_spec.timeout is not None else args.timeout
+            sudo = (
+                command_specification.sudo if command_specification.sudo is not None else args.sudo
+            )
+            timeout = (
+                command_specification.timeout
+                if command_specification.timeout is not None
+                else args.timeout
+            )
             include_stdout = (
-                cmd_spec.include_stdout
-                if cmd_spec.include_stdout is not None
+                command_specification.include_stdout
+                if command_specification.include_stdout is not None
                 else args.include_stdout
             )
-            res = self._run_sut_cmd(
+
+            required_level = self._resolve_required_interaction_level(command_specification, args)
+            if self.system_interaction_level < required_level:
+                skip_reason = (
+                    f"system_interaction_level is {self.system_interaction_level.name} "
+                    f"(requires {required_level.name})"
+                )
+                results.append(
+                    CommandCollectionResult(
+                        name=command_specification.name,
+                        command=command,
+                        success=False,
+                        sudo=sudo,
+                        skipped=True,
+                        skip_reason=skip_reason,
+                    )
+                )
+                self._log_event(
+                    category=EventCategory.RUNTIME,
+                    description=f"Skipped command: {skip_reason}: {command!r}",
+                    data={
+                        "name": command_specification.name,
+                        "command": command,
+                        "required_interaction_level": required_level.name,
+                        "system_interaction_level": self.system_interaction_level.name,
+                    },
+                    priority=EventPriority.WARNING,
+                    console_log=True,
+                )
+                continue
+
+            command_artifact = self._run_sut_cmd(
                 command,
                 sudo=sudo,
                 timeout=timeout,
             )
-            success = res.exit_code == 0
-            cmd_result = CommandCollectionResult(
-                name=cmd_spec.name,
+            success = command_artifact.exit_code == 0
+            command_collection_result = CommandCollectionResult(
+                name=command_specification.name,
                 command=command,
                 success=success,
-                exit_code=res.exit_code,
+                exit_code=command_artifact.exit_code,
                 sudo=sudo,
-                stdout=res.stdout if include_stdout else None,
-                stderr=res.stderr or None,
+                stdout=command_artifact.stdout if include_stdout else None,
+                stderr=command_artifact.stderr or None,
             )
-            results.append(cmd_result)
+            results.append(command_collection_result)
 
             if success:
                 self._log_event(
                     category=EventCategory.RUNTIME,
                     description=f"Command succeeded: {command!r}",
                     data={
-                        "name": cmd_spec.name,
+                        "name": command_specification.name,
                         "command": command,
-                        "exit_code": res.exit_code,
+                        "exit_code": command_artifact.exit_code,
                         "sudo": sudo,
                     },
                     priority=EventPriority.INFO,
@@ -104,11 +164,11 @@ class GenericCollectionCollector(
                     category=EventCategory.RUNTIME,
                     description=f"Command failed: {command!r}",
                     data={
-                        "name": cmd_spec.name,
+                        "name": command_specification.name,
                         "command": command,
-                        "exit_code": res.exit_code,
+                        "exit_code": command_artifact.exit_code,
                         "sudo": sudo,
-                        "stderr": res.stderr,
+                        "stderr": command_artifact.stderr,
                     },
                     priority=EventPriority.ERROR,
                     console_log=True,
@@ -120,7 +180,17 @@ class GenericCollectionCollector(
             return self.result, None
 
         success_count = sum(1 for result in results if result.success)
-        total = len(results)
-        self.result.message = f"Generic collection: {success_count}/{total} commands succeeded"
-        self.result.status = ExecutionStatus.OK if success_count == total else ExecutionStatus.ERROR
+        skipped_count = sum(1 for result in results if result.skipped)
+        failed_count = len(results) - success_count - skipped_count
+        self.result.message = (
+            f"Generic collection: {success_count}/{len(results)} commands succeeded"
+        )
+        if skipped_count:
+            self.result.message += f", {skipped_count} skipped"
+        if failed_count:
+            self.result.status = ExecutionStatus.ERROR
+        elif skipped_count:
+            self.result.status = ExecutionStatus.WARNING
+        else:
+            self.result.status = ExecutionStatus.OK
         return self.result, GenericCollectionDataModel(results=results)
