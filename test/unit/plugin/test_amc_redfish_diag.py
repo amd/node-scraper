@@ -28,8 +28,8 @@ from unittest.mock import patch
 import pytest
 
 from nodescraper.connection.redfish import (
+    AmcRedfishSshProxyConnectionManager,
     RedfishGetResult,
-    RedfishSshProxyConnectionManager,
 )
 from nodescraper.enums import EventPriority, ExecutionStatus
 from nodescraper.pluginregistry import PluginRegistry
@@ -59,9 +59,10 @@ def amc_collector(system_info, redfish_conn_mock):
 
 def test_amc_redfish_diag_plugin_registers():
     assert AmcRedfishDiagPlugin.is_valid()
-    assert AmcRedfishDiagPlugin.CONNECTION_TYPE is RedfishSshProxyConnectionManager
+    assert AmcRedfishDiagPlugin.CONNECTION_TYPE is AmcRedfishSshProxyConnectionManager
     assert "AmcRedfishDiagPlugin" in PluginRegistry().plugins
     assert "RedfishSshProxyConnectionManager" in PluginRegistry().connection_managers
+    assert "AmcRedfishSshProxyConnectionManager" in PluginRegistry().connection_managers
 
 
 def test_amc_redfish_diag_plugin_has_analyzer():

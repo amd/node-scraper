@@ -23,6 +23,7 @@
 # SOFTWARE.
 #
 ###############################################################################
+import pytest
 from framework.common.shared_utils import DummyDataModel
 
 from nodescraper.base.inbanddataplugin import InBandDataPlugin
@@ -33,6 +34,7 @@ from nodescraper.helpers.plugin_execution_target import (
     format_plugin_execution_target,
 )
 from nodescraper.models import SystemInfo
+from nodescraper.models import systeminfo as systeminfo_mod
 
 
 class _DummyOobPlugin(OOBandDataPlugin):
@@ -88,3 +90,102 @@ def test_format_plugin_execution_target_inband_remote():
         },
     )
     assert target == "Execution target: remote host via SSH (sut.example.com)"
+
+
+def test_format_in_band_target_summary_no_location_with_in_band_config_is_remote():
+    summary = format_in_band_target_summary(
+        SystemInfo(name="test_host"),
+        connection_configs={"InBandConnectionManager": {"hostname": "test_host"}},
+    )
+    assert summary == "In-band default: remote host via SSH (test_host)"
+
+
+def test_format_in_band_target_summary_no_location_no_in_band_config_is_local():
+    summary = format_in_band_target_summary(
+        SystemInfo(name="test_host"),
+        connection_configs={"RedfishConnectionManager": {"host": "test_bmc"}},
+    )
+    assert summary == "In-band default: local host (test_host)"
+
+
+def test_format_in_band_target_summary_empty_in_band_config_is_local():
+    summary = format_in_band_target_summary(
+        SystemInfo(name="test_host"),
+        connection_configs={"InBandConnectionManager": {}},
+    )
+    assert summary == "In-band default: local host (test_host)"
+
+
+def test_format_in_band_target_summary_no_name_local():
+    summary = format_in_band_target_summary(SystemInfo())
+    assert summary == "In-band default: local host"
+
+
+def test_format_plugin_execution_target_inband_no_name_local():
+    target = format_plugin_execution_target(_DummyInBandPlugin, system_info=SystemInfo())
+    assert target == "Execution target: local host"
+
+
+def test_format_plugin_execution_target_inband_no_location_with_in_band_config_is_remote():
+    target = format_plugin_execution_target(
+        _DummyInBandPlugin,
+        system_info=SystemInfo(name="test_host"),
+        connection_configs={"InBandConnectionManager": {"hostname": "test_host"}},
+    )
+    assert target == "Execution target: remote host via SSH (test_host)"
+
+
+def test_format_plugin_execution_target_inband_no_location_no_config_is_local():
+    target = format_plugin_execution_target(
+        _DummyInBandPlugin,
+        system_info=SystemInfo(name="test_host"),
+    )
+    assert target == "Execution target: local host (test_host)"
+
+
+def test_format_targets_explicit_local_with_in_band_config_stays_local_while_switch_on():
+    system_info = SystemInfo(name="test_host", location=SystemLocation.LOCAL)
+    configs = {"InBandConnectionManager": {"hostname": "test_host"}}
+
+    assert (
+        format_in_band_target_summary(system_info, connection_configs=configs)
+        == "In-band default: local host (test_host)"
+    )
+    assert (
+        format_plugin_execution_target(
+            _DummyInBandPlugin, system_info=system_info, connection_configs=configs
+        )
+        == "Execution target: local host (test_host)"
+    )
+
+
+def test_format_targets_explicit_local_with_in_band_config_is_remote_when_switch_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", False)
+    system_info = SystemInfo(name="test_host", location=SystemLocation.LOCAL)
+    configs = {"InBandConnectionManager": {"hostname": "test_host"}}
+
+    assert (
+        format_in_band_target_summary(system_info, connection_configs=configs)
+        == "In-band default: remote host via SSH (test_host)"
+    )
+    assert (
+        format_plugin_execution_target(
+            _DummyInBandPlugin, system_info=system_info, connection_configs=configs
+        )
+        == "Execution target: remote host via SSH (test_host)"
+    )
+
+
+def test_format_targets_explicit_remote_without_config_is_local_when_switch_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", False)
+    system_info = SystemInfo(name="test_host", location=SystemLocation.REMOTE)
+
+    assert format_in_band_target_summary(system_info) == "In-band default: local host (test_host)"
+    assert (
+        format_plugin_execution_target(_DummyInBandPlugin, system_info=system_info)
+        == "Execution target: local host (test_host)"
+    )

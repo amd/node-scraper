@@ -24,14 +24,26 @@
 #
 ###############################################################################
 import unittest
+from typing import Any, Optional
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from nodescraper.connection.inband.inbandlocal import LocalShell
-from nodescraper.connection.inband.inbandmanager import InBandConnectionManager
+from nodescraper.connection.inband.inbandmanager import (
+    InBandConnectionManager,
+    resolve_in_band_location,
+)
 from nodescraper.connection.inband.inbandremote import RemoteShell, SSHConnectionError
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
-from nodescraper.enums import SystemLocation
+from nodescraper.enums import (
+    EventCategory,
+    EventPriority,
+    ExecutionStatus,
+    SystemLocation,
+)
 from nodescraper.models import SystemInfo
+from nodescraper.models import systeminfo as systeminfo_mod
 
 
 class TestInBandConnectionManager(unittest.TestCase):
@@ -178,6 +190,182 @@ class TestInBandConnectionManager(unittest.TestCase):
         manager.connect()
 
         self.assertIsNone(manager.connection)
+
+
+def _ssh_params() -> SSHConnectionParams:
+    return SSHConnectionParams(hostname="test_host", username="test_user")
+
+
+@pytest.mark.parametrize(
+    "switch_enabled, location, with_args, expected",
+    [
+        # Switch on: an explicit (deprecated) location wins over the connection config.
+        (True, None, False, SystemLocation.LOCAL),
+        (True, None, True, SystemLocation.REMOTE),
+        (True, SystemLocation.LOCAL, False, SystemLocation.LOCAL),
+        (True, SystemLocation.LOCAL, True, SystemLocation.LOCAL),
+        (True, SystemLocation.REMOTE, False, SystemLocation.REMOTE),
+        (True, SystemLocation.REMOTE, True, SystemLocation.REMOTE),
+        # Switch off: location is ignored, only the connection config decides.
+        (False, None, False, SystemLocation.LOCAL),
+        (False, None, True, SystemLocation.REMOTE),
+        (False, SystemLocation.LOCAL, False, SystemLocation.LOCAL),
+        (False, SystemLocation.LOCAL, True, SystemLocation.REMOTE),
+        (False, SystemLocation.REMOTE, False, SystemLocation.LOCAL),
+        (False, SystemLocation.REMOTE, True, SystemLocation.REMOTE),
+    ],
+)
+def test_resolve_in_band_location_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+    switch_enabled: bool,
+    location: Optional[SystemLocation],
+    with_args: bool,
+    expected: SystemLocation,
+):
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", switch_enabled)
+    system_info = SystemInfo(name="test_host", location=location)
+    args = _ssh_params() if with_args else None
+
+    assert resolve_in_band_location(system_info, args) == expected
+
+
+@pytest.mark.parametrize("switch_enabled", [True, False])
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ({}, SystemLocation.LOCAL),
+        ({"hostname": "test_host", "username": "test_user"}, SystemLocation.REMOTE),
+    ],
+)
+def test_resolve_in_band_location_raw_dict_args(
+    monkeypatch: pytest.MonkeyPatch,
+    switch_enabled: bool,
+    args: dict[str, Any],
+    expected: SystemLocation,
+):
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", switch_enabled)
+
+    assert resolve_in_band_location(SystemInfo(), args) == expected
+
+
+def test_resolve_in_band_location_reads_switch_at_call_time(monkeypatch: pytest.MonkeyPatch):
+    system_info = SystemInfo(location=SystemLocation.LOCAL)
+    args = _ssh_params()
+
+    assert resolve_in_band_location(system_info, args) == SystemLocation.LOCAL
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", False)
+    assert resolve_in_band_location(system_info, args) == SystemLocation.REMOTE
+
+
+@patch("nodescraper.connection.inband.inbandmanager.LocalShell")
+@patch("nodescraper.connection.inband.inbandmanager.RemoteShell")
+def test_connect_no_location_with_ssh_args_uses_remote_shell(
+    mock_remote_shell_class, mock_local_shell_class
+):
+    mock_remote_shell = MagicMock(spec=RemoteShell)
+    mock_remote_shell_class.return_value = mock_remote_shell
+    ssh_params = _ssh_params()
+
+    manager = InBandConnectionManager(system_info=SystemInfo(), connection_args=ssh_params)
+    result = manager.connect()
+
+    mock_remote_shell_class.assert_called_once_with(ssh_params)
+    mock_remote_shell.connect_ssh.assert_called_once()
+    mock_local_shell_class.assert_not_called()
+    assert manager.connection is mock_remote_shell
+    assert result.status == ExecutionStatus.OK
+    assert result.events == []
+
+
+@patch("nodescraper.connection.inband.inbandmanager.LocalShell")
+@patch("nodescraper.connection.inband.inbandmanager.RemoteShell")
+def test_connect_no_location_no_args_uses_local_shell(
+    mock_remote_shell_class, mock_local_shell_class
+):
+    manager = InBandConnectionManager(system_info=SystemInfo())
+    result = manager.connect()
+
+    mock_local_shell_class.assert_called_once_with()
+    mock_remote_shell_class.assert_not_called()
+    assert manager.connection is mock_local_shell_class.return_value
+    assert result.status != ExecutionStatus.EXECUTION_FAILURE
+    assert result.events == []
+
+
+@patch("nodescraper.connection.inband.inbandmanager.LocalShell")
+@patch("nodescraper.connection.inband.inbandmanager.RemoteShell")
+def test_connect_explicit_local_with_ssh_args_uses_local_shell_while_switch_on(
+    mock_remote_shell_class, mock_local_shell_class
+):
+    manager = InBandConnectionManager(
+        system_info=SystemInfo(location=SystemLocation.LOCAL), connection_args=_ssh_params()
+    )
+    result = manager.connect()
+
+    mock_local_shell_class.assert_called_once_with()
+    mock_remote_shell_class.assert_not_called()
+    assert manager.connection is mock_local_shell_class.return_value
+    assert result.events == []
+
+
+@patch("nodescraper.connection.inband.inbandmanager.LocalShell")
+@patch("nodescraper.connection.inband.inbandmanager.RemoteShell")
+def test_connect_explicit_local_with_ssh_args_uses_remote_shell_when_switch_off(
+    mock_remote_shell_class, mock_local_shell_class, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", False)
+    mock_remote_shell = MagicMock(spec=RemoteShell)
+    mock_remote_shell_class.return_value = mock_remote_shell
+
+    manager = InBandConnectionManager(
+        system_info=SystemInfo(location=SystemLocation.LOCAL), connection_args=_ssh_params()
+    )
+    result = manager.connect()
+
+    mock_remote_shell.connect_ssh.assert_called_once()
+    mock_local_shell_class.assert_not_called()
+    assert manager.connection is mock_remote_shell
+    assert result.status == ExecutionStatus.OK
+    assert result.events == []
+
+
+@patch("nodescraper.connection.inband.inbandmanager.LocalShell")
+@patch("nodescraper.connection.inband.inbandmanager.RemoteShell")
+def test_connect_explicit_remote_without_args_still_fails(
+    mock_remote_shell_class, mock_local_shell_class
+):
+    manager = InBandConnectionManager(system_info=SystemInfo(location=SystemLocation.REMOTE))
+    result = manager.connect()
+
+    mock_remote_shell_class.assert_not_called()
+    mock_local_shell_class.assert_not_called()
+    assert manager.connection is None
+    assert result.status == ExecutionStatus.EXECUTION_FAILURE
+    assert result.message.startswith(
+        "Cannot connect to the system: no SSH credentials were provided."
+    )
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.category == EventCategory.RUNTIME.value
+    assert event.priority == EventPriority.CRITICAL
+    assert event.description == "No SSH connection arguments provided to InBandConnectionManager"
+
+
+@patch("nodescraper.connection.inband.inbandmanager.LocalShell")
+@patch("nodescraper.connection.inband.inbandmanager.RemoteShell")
+def test_connect_explicit_remote_without_args_uses_local_shell_when_switch_off(
+    mock_remote_shell_class, mock_local_shell_class, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(systeminfo_mod, "SYSTEM_LOCATION_ENABLED", False)
+
+    manager = InBandConnectionManager(system_info=SystemInfo(location=SystemLocation.REMOTE))
+    result = manager.connect()
+
+    mock_local_shell_class.assert_called_once_with()
+    mock_remote_shell_class.assert_not_called()
+    assert manager.connection is mock_local_shell_class.return_value
+    assert result.status != ExecutionStatus.EXECUTION_FAILURE
+    assert result.events == []
 
 
 if __name__ == "__main__":

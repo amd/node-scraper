@@ -49,6 +49,8 @@ class OOBSSHDataPlugin(
 
     Configure the BMC using ``RedfishConnectionManager`` in the connection config.
     Commands are executed over SSH (port 22) using the same host/username/password.
+    When that block is absent, the ``ssh`` section of a single-target
+    ``RedfishSshProxyConnectionManager`` block supplies the BMC SSH login.
     """
 
     CONNECTION_TYPE = RedfishConnectionManager

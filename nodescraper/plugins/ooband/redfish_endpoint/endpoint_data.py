@@ -32,3 +32,7 @@ class RedfishEndpointDataModel(DataModel):
     """Collected Redfish endpoint responses: URI -> JSON body."""
 
     responses: dict[str, dict] = Field(default_factory=dict)
+    http_statuses: dict[str, int] = Field(
+        default_factory=dict,
+        description="Requested URIs whose GET returned a tolerated HTTP status.",
+    )

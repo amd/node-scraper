@@ -28,12 +28,13 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
-import re
 import secrets
 import shlex
 import time
 from contextlib import suppress
 from typing import Any, Callable, ClassVar, Optional
+
+from paramiko import SSHException
 
 from nodescraper.connection.inband.inband import (
     BaseFileArtifact,
@@ -41,19 +42,35 @@ from nodescraper.connection.inband.inband import (
     InBandConnection,
 )
 from nodescraper.connection.inband.inbandremote import RemoteShell, SSHConnectionError
-from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
+from nodescraper.enums import (
+    EventCategory,
+    EventPriority,
+    ExecutionStatus,
+    SystemInteractionLevel,
+)
 from nodescraper.interfaces.connectionmanager import ConnectionManager
 from nodescraper.models import TaskResult
 from nodescraper.utils import get_exception_traceback
 
 from .amc_params import AmcInBandConnectionParams
 
-# Console noise interleaved with command output on an AMC PTY: BSD syslog, kernel
-# priority, or a kernel timestamp.
-SHELL_NOISE_RE = re.compile(
-    r"^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s|<\d+>|\[\s*\d+\.\d+\])"
-)
 _PROMPT_ENDINGS = ("#", "$", ">")
+
+_FRAMED_COMMAND = (
+    "; ".join(
+        [
+            "printf '\\n%s\\n' '{start}'",
+            "ns_out=$( ( {command}\n) 2>&1; command_status=$?; printf '.'; "
+            'exit "$command_status" )',
+            "status=$?",
+            "ns_out=${{ns_out%.}}",
+            "printf '%s\\n' \"$ns_out\" | while IFS= read -r ns_line; "
+            "do printf '%s%s\\n' '{prefix}' \"$ns_line\"; done",
+            "echo {end}:$status",
+        ]
+    )
+    + "\n"
+)
 
 
 def _drain(channel: Any, timeout: float) -> str:
@@ -171,7 +188,13 @@ def _login_finished(buf: str) -> bool:
 
 
 def _login(
-    channel: Any, host: str, username: str, password: str, port: int, timeout: float
+    channel: Any,
+    host: str,
+    username: str,
+    password: str,
+    port: int,
+    timeout: float,
+    quiet_console: bool = True,
 ) -> None:
     """SSH from an open BMC shell to the AMC and wait for a prompt.
 
@@ -182,6 +205,8 @@ def _login(
         password (str): AMC SSH password
         port (int): AMC SSH port
         timeout (float): seconds to wait for each prompt
+        quiet_console (bool): lower the AMC kernel console log level after login. This changes AMC
+            state, so it is skipped when False. Defaults to True.
 
     Returns:
         None
@@ -204,8 +229,9 @@ def _login(
         buf = _read_until(channel, _login_finished, timeout)
     if "permission denied" in buf.lower():
         raise SSHConnectionError("AMC shell hop authentication failed")
-    channel.send("dmesg -n 1 >/dev/null 2>&1; true\n")
-    _drain(channel, timeout=min(0.5, timeout))
+    if quiet_console:
+        channel.send("dmesg -n 1 >/dev/null 2>&1; true\n")
+        _drain(channel, timeout=min(0.5, timeout))
 
 
 def _exit_code(line: str, end: str) -> Optional[int]:
@@ -292,6 +318,7 @@ class ShellHopConnection(InBandConnection):
             channel (Any): interactive shell channel on the AMC
         """
         self.channel = channel
+        self._is_channel_usable = True
 
     def close(self) -> None:
         """Close the shell channel.
@@ -302,6 +329,24 @@ class ShellHopConnection(InBandConnection):
         with suppress(Exception):
             self.channel.close()
 
+    def _interrupt_running_command(self) -> Optional[str]:
+        """Send Ctrl-C so a timed-out command does not read the next command as its input.
+
+        When the interrupt cannot be sent, the channel is closed and marked unusable because the
+        timed-out command may still be reading from it.
+
+        Returns:
+            Optional[str]: None when the interrupt was sent, otherwise a description of the failure
+        """
+        try:
+            self.channel.send("\x03")
+            _drain(self.channel, timeout=0.3)
+        except (OSError, EOFError, SSHException) as interrupt_error:
+            self._is_channel_usable = False
+            self.close()
+            return f"{type(interrupt_error).__name__}: {interrupt_error}"
+        return None
+
     def run_command(
         self,
         command: str,
@@ -311,45 +356,63 @@ class ShellHopConnection(InBandConnection):
     ) -> CommandArtifact:
         """Run a command on the AMC and return its output and exit code.
 
+        The command output is captured first and every line is then printed with a per-run
+        prefix. Only prefixed lines are returned, so console messages that share the terminal
+        are dropped without altering the command output.
+
         Args:
             command (str): shell command string
-            sudo (bool): prefix the command with sudo. Defaults to False.
+            sudo (bool): prefix the command with sudo -n, which fails instead of prompting for a
+                password. Defaults to False.
             timeout (int): seconds to wait for the command sentinel. Defaults to 300.
             strip (bool): strip whitespace from stdout. Defaults to True.
 
         Returns:
             CommandArtifact: stdout, stderr, and the exit code carried by the sentinel
         """
+        if not self._is_channel_usable:
+            return CommandArtifact(
+                command=command,
+                stdout="",
+                stderr="AMC shell channel was closed after a failed interrupt",
+                exit_code=124,
+            )
         if sudo:
-            command = f"sudo {command}"
+            command = f"sudo -n {command}"
         token = secrets.token_hex(8)
         start = f"__NS_S_{token}__"
         end = f"__NS_E_{token}__"
-        wrapped = f"echo {start}; ( {command} ); status=$?; printf '\\n'; echo {end}:$status\n"
+        prefix = f"__NS_L_{token}__"
+        wrapped = _FRAMED_COMMAND.format(start=start, end=end, prefix=prefix, command=command)
         try:
             self.channel.send(wrapped)
             raw = _read_until(self.channel, _saw_exit(end), float(timeout))
         except Exception as exc:  # noqa: BLE001
+            interrupt_failure = self._interrupt_running_command()
+            error_text = str(exc)
+            if interrupt_failure is not None:
+                error_text = f"{error_text}; interrupt failed, channel closed ({interrupt_failure})"
             return CommandArtifact(
                 command=command,
                 stdout="",
-                stderr=str(exc),
+                stderr=error_text,
                 exit_code=124,
             )
 
         lines: list[str] = []
         exit_code = 0
         in_output = False
-        for line in raw.splitlines():
-            if line.strip() == start:
+        for raw_line in raw.split("\n"):
+            line = raw_line.removesuffix("\r")
+            if line.rsplit("\r", 1)[-1].strip() == start:
                 in_output = True
                 continue
             code = _exit_code(line, end)
             if code is not None:
                 exit_code = code
                 break
-            if in_output and not SHELL_NOISE_RE.match(line):
-                lines.append(line)
+            if in_output and line.startswith(prefix):
+                lines.append(line[len(prefix) :])
         stdout = "\n".join(lines)
         if strip:
             stdout = stdout.strip()
@@ -417,6 +480,7 @@ def open_amc_shell_hop(
     password: str,
     timeout: float,
     port: int = 22,
+    quiet_console: bool = True,
 ) -> ShellHopConnection:
     """Open a BMC shell, SSH to the AMC, and return a connection over that shell.
 
@@ -427,6 +491,7 @@ def open_amc_shell_hop(
         password (str): AMC SSH password
         timeout (float): seconds to wait for the AMC prompt
         port (int): AMC SSH port. Defaults to 22.
+        quiet_console (bool): lower the AMC kernel console log level after login. Defaults to True.
 
     Returns:
         ShellHopConnection: connection that runs commands on the AMC
@@ -436,7 +501,7 @@ def open_amc_shell_hop(
     """
     channel = client.invoke_shell(width=250, height=50)
     try:
-        _login(channel, host, username, password, port, timeout)
+        _login(channel, host, username, password, port, timeout, quiet_console)
     except Exception:
         with suppress(Exception):
             channel.close()
@@ -487,6 +552,7 @@ class AmcShellHopConnectionManager(ConnectionManager[InBandConnection, AmcInBand
                 params.amc_password.get_secret_value(),
                 timeout=params.channel_timeout,
                 port=params.amc_port,
+                quiet_console=self.system_interaction_level >= SystemInteractionLevel.INTERACTIVE,
             )
             self._bmc_shell = bmc_shell
             self.connection = hop

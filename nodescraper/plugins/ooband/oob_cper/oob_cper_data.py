@@ -56,11 +56,15 @@ class CperSourceResult(BaseModel):
 
     name: str
     controller: str
-    path: str
+    path: str = Field(description="Directory the result describes: the one collected from, if any.")
     status: SourceStatus
     file_count: int = 0
     cper_count: int = 0
     error: Optional[str] = None
+    paths_tried: list[str] = Field(
+        default_factory=list,
+        description="Every directory checked for this source, in order, including fallbacks.",
+    )
 
 
 class CollectedCperFile(BaseModel):

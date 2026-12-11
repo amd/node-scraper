@@ -23,6 +23,7 @@
 # SOFTWARE.
 #
 ###############################################################################
+import json
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -112,6 +113,41 @@ class TestOobRestConnectionManager(unittest.TestCase):
         manager.disconnect()
         session.close.assert_called_once()
         self.assertIsNone(manager.connection)
+
+
+def test_oob_rest_params_json_dump_masks_password_and_login_payload_extra():
+    params = OobRestConnectionParams(
+        host="controller.example.com",
+        username="admin",
+        password="sentinel-secret",
+        login_payload_extra={
+            "tenant": "default",
+            "token": "sentinel-secret",
+            "empty": "",
+            "unset": None,
+        },
+    )
+
+    scrubbed = params.model_dump(mode="json")
+
+    assert "sentinel-secret" not in json.dumps(scrubbed)
+    assert scrubbed["password"] == "**********"
+    assert scrubbed["host"] == "controller.example.com"
+    assert scrubbed["username"] == "admin"
+    # login_payload_extra is Sensitive: the whole value is masked, keys included
+    assert scrubbed["login_payload_extra"] == "**********"
+    # python mode and the model itself keep the real values
+    assert params.login_payload_extra["tenant"] == "default"
+    assert params.model_dump()["login_payload_extra"]["token"] == "sentinel-secret"
+
+
+def test_oob_rest_params_json_dump_keeps_unset_password_as_none():
+    scrubbed = OobRestConnectionParams(host="controller.example.com", username="admin").model_dump(
+        mode="json"
+    )
+    assert scrubbed["password"] is None
+    # the default {} is not None, so it is masked like any other value
+    assert scrubbed["login_payload_extra"] == "**********"
 
 
 if __name__ == "__main__":

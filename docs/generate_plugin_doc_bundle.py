@@ -56,6 +56,7 @@ OOB_CONNECTION_TYPE_NAMES = frozenset(
     {
         "RedfishConnectionManager",
         "RedfishSshProxyConnectionManager",
+        "AmcRedfishSshProxyConnectionManager",
         "AmcInBandConnectionManager",
         "AmcShellHopConnectionManager",
         "OobRestConnectionManager",
@@ -310,11 +311,11 @@ def link_anchor(obj: Any, kind: str) -> str:
         return "-"
     name = obj.__name__
     if kind == "model":
-        return f"[{name}](#{name}-Model)"
+        return f"[{name}](#{name.lower()}-model)"
     if kind == "collector":
-        return f"[{name}](#Collector-Class-{name})"
+        return f"[{name}](#collector-class-{name.lower()})"
     if kind == "analyzer":
-        return f"[{name}](#Data-Analyzer-Class-{name})"
+        return f"[{name}](#data-analyzer-class-{name.lower()})"
     if kind == "args":
         return name
     return name
@@ -609,6 +610,18 @@ def md_list(items: List[str]) -> str:
     )
 
 
+def escape_md_brackets(text: str) -> str:
+    """Escape square brackets so Markdown shows regex character classes as text.
+
+    Args:
+        text: Command or other text that may contain square brackets.
+
+    Returns:
+        The text with each square bracket escaped.
+    """
+    return text.replace("[", "\\[").replace("]", "\\]")
+
+
 def bases_list(cls: type) -> List[str]:
     try:
         return [b.__name__ for b in cls.__bases__]
@@ -633,7 +646,6 @@ def format_type_annotation(type_ann: Any) -> str:
 def get_field_description(
     finfo: Any,
     for_table: bool = False,
-    max_len: Optional[int] = 120,
     model_cls: Optional[Type] = None,
     field_name: Optional[str] = None,
 ) -> Optional[str]:
@@ -654,8 +666,6 @@ def get_field_description(
         return None
     if for_table:
         desc = desc.replace("\n", " ").replace("|", "\\|")
-        if max_len and len(desc) > max_len:
-            desc = desc[: max_len - 3].rstrip() + "..."
     return desc
 
 
@@ -779,7 +789,7 @@ def render_collector_section(col: type, link_base: str, rel_root: Optional[str])
 
     cmds = extract_cmds_from_classvars(col)
     if cmds:
-        s += md_header("Commands", 3) + md_list(cmds)
+        s += md_header("Commands", 3) + md_list([escape_md_brackets(cmd) for cmd in cmds])
 
     doc_coll = _documentation_lines_for_attr(col, DOCUMENTATION_COLLECTION_ITEMS_ATTR)
     if doc_coll:
@@ -905,12 +915,6 @@ def update_readme_help(readme_path: Path) -> bool:
     if result.returncode != 0:
         return False
     help_text = result.stdout.strip()
-    # Redact hostname in --sys-name default so README does not show machine name
-    help_text = re.sub(
-        r"(--sys-name STRING\s+System name \(default: )\S+",
-        r"\g<1><current hostname>)",
-        help_text,
-    )
     content = readme_path.read_text(encoding="utf-8")
     start_idx = content.find(README_HELP_BLOCK_START)
     end_idx = content.find(README_HELP_BLOCK_END)
@@ -918,7 +922,7 @@ def update_readme_help(readme_path: Path) -> bool:
         return False
     # Replace the entire bracketed block (from start marker through end marker)
     block_end = end_idx + len(README_HELP_BLOCK_END)
-    new_block = f"{README_HELP_BLOCK_START}\n```sh\n{help_text}\n```\n{README_HELP_BLOCK_END}"
+    new_block = f"{README_HELP_BLOCK_START}\n```text\n{help_text}\n```\n{README_HELP_BLOCK_END}"
     new_content = content[:start_idx] + new_block + content[block_end:]
     readme_path.write_text(new_content, encoding="utf-8")
     return True

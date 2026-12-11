@@ -31,10 +31,12 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from framework.common.shared_utils import DummyDataModel, MockConnectionManager
-from pydantic import BaseModel
+from paramiko import RSAKey
+from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
 
 from nodescraper.base.oobsshdataplugin import OOBSSHDataPlugin
 from nodescraper.connection.inband.inbandmanager import InBandConnectionManager
+from nodescraper.connection.inband.sshparams import SSHConnectionParams
 from nodescraper.connection.oob_ssh import OobSshConnectionManager
 from nodescraper.enums import ExecutionStatus, OSFamily, SystemLocation
 from nodescraper.enums.eventpriority import EventPriority
@@ -46,10 +48,22 @@ from nodescraper.interfaces import (
     TaskResultHook,
 )
 from nodescraper.interfaces.datacollectortask import DataCollector
-from nodescraper.models import PluginConfig, PluginResult, SystemInfo, TaskResult
+from nodescraper.models import (
+    AnalyzerArgs,
+    CollectorArgs,
+    ConnectionParams,
+    PluginConfig,
+    PluginResult,
+    SystemInfo,
+    TaskResult,
+)
 from nodescraper.models.postactioncondition import PostActionCondition
 from nodescraper.models.postactionpluginconfig import PostActionPluginConfig
-from nodescraper.pluginexecutor import PluginExecutor
+from nodescraper.pluginexecutor import (
+    CONNECTION_CONFIG_FILE,
+    PLUGIN_ARGS_FILE,
+    PluginExecutor,
+)
 from nodescraper.pluginregistry import PluginRegistry
 from nodescraper.utils import resolve_log_dir_name
 
@@ -609,6 +623,35 @@ def test_closing_connections_logged_after_post_actions(plugin_registry, caplog):
     ), "'Closing connections' must be logged after the post-action plugin runs"
 
 
+def _system_name_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("System Name")]
+
+
+def test_executor_init_does_not_log_system_name_when_unset(plugin_registry, caplog):
+    """With no SystemInfo.name there is no 'System Name' line at all (not 'System Name: None')."""
+    with caplog.at_level(logging.INFO):
+        PluginExecutor(
+            plugin_configs=[PluginConfig(plugins={})],
+            plugin_registry=plugin_registry,
+            system_info=SystemInfo(),
+        )
+
+    assert _system_name_messages(caplog) == []
+    # init logging was captured, so the empty result above is meaningful
+    assert any(r.getMessage().startswith("In-band default:") for r in caplog.records)
+
+
+def test_executor_init_logs_system_name_once_when_set(plugin_registry, caplog):
+    with caplog.at_level(logging.INFO):
+        PluginExecutor(
+            plugin_configs=[PluginConfig(plugins={})],
+            plugin_registry=plugin_registry,
+            system_info=SystemInfo(name="test_host"),
+        )
+
+    assert _system_name_messages(caplog) == ["System Name: test_host"]
+
+
 def test_discover_os_info_detects_linux(system_info):
     """discover_os_info() should detect Linux OS when uname succeeds."""
     from unittest.mock import MagicMock
@@ -808,7 +851,7 @@ def _isolated_registry(plugins: dict, managers: dict) -> PluginRegistry:
     return registry
 
 
-def _read_events(path) -> list[dict]:
+def _read_json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
@@ -876,7 +919,7 @@ def test_discover_os_info_result_saved_separately_from_connection_results(tmp_pa
 
     executor.discover_os_info()
 
-    events = _read_events(tmp_path / "os_discovery" / "events.json")
+    events = _read_json(tmp_path / "os_discovery" / "events.json")
     assert events[0]["priority"] == "CRITICAL"
     assert events[0]["data"]["parent"] == "os_discovery"
     assert not (tmp_path / "connection").exists()
@@ -1294,7 +1337,7 @@ def test_discover_os_info_failures_are_saved_in_os_discovery_dir_and_closed(
     if expected_priority is None:
         assert not (tmp_path / "os_discovery" / "events.json").exists()
     else:
-        events = _read_events(tmp_path / "os_discovery" / "events.json")
+        events = _read_json(tmp_path / "os_discovery" / "events.json")
         assert events[-1]["priority"] == expected_priority
         assert events[-1]["data"]["parent"] == "os_discovery"
     assert not (tmp_path / "connection").exists()
@@ -1431,3 +1474,1143 @@ def test_global_args_preserve_connection_false_is_honored(tmp_path, tracked):
     # each plugin closes it after collecting, then the executor's cleanup closes it once more
     assert len(_disconnects(tracked)) == 3
     assert len([c for c in tracked if c[0] == "connect"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# PLUGIN_ARGS_FILE / CONNECTION_CONFIG_FILE
+# ---------------------------------------------------------------------------
+
+ARGS_SENTINEL = "sentinel-secret"
+MASK = "**********"
+
+
+class ScrubbableCredArgs(ConnectionParams):
+    """Connection args model with a secret, like the real params models."""
+
+    host: str
+    password: Optional[SecretStr] = None
+
+
+class ScrubbableManager(MockConnectionManager):
+    CONNECTION_ARGS_MODEL = ScrubbableCredArgs
+
+
+class TokenAnalyzerArgs(AnalyzerArgs):
+    """Analyzer args with a secret, for PLUGIN_ARGS_FILE scrubbing tests."""
+
+    pattern: str = "error"
+    api_token: Optional[SecretStr] = None
+
+
+class TokenTargetCollectorArgs(CollectorArgs):
+    """Collector args with a secret, for PLUGIN_ARGS_FILE scrubbing tests."""
+
+    target: str = "all"
+    api_token: Optional[SecretStr] = None
+
+
+class TargetCollectorArgs(CollectorArgs):
+    target: str = "all"
+
+
+class QueueingArgsPlugin(PluginInterface[MockConnectionManager, None]):
+    """Like TestPluginA, but accepts the global args so it runs and queues TestPluginB."""
+
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = MockConnectionManager
+
+    def run(self, **kwargs):
+        self._update_queue(("TestPluginB", {"test_arg": "queued"}))
+        return PluginResult(source="queueing", status=ExecutionStatus.ERROR)
+
+
+class ArgsModelPlugin(DataPlugin):
+    """DataPlugin with one collector and args models; records the kwargs it ran with."""
+
+    __test__ = False  # Tells pytest to ignore this class
+
+    DATA_MODEL = DummyDataModel
+    CONNECTION_TYPE = MockConnectionManager
+    COLLECTOR = _OkCollector
+    ANALYZER_ARGS = TokenAnalyzerArgs
+    COLLECTOR_ARGS = TokenTargetCollectorArgs
+    last_run_kwargs: Optional[dict] = None
+
+    def run(self, **kwargs):
+        ArgsModelPlugin.last_run_kwargs = kwargs
+        return PluginResult(source="ArgsModelPlugin", status=ExecutionStatus.OK)
+
+
+class AlphaArgsCollector(_OkCollector):
+    pass
+
+
+class BetaArgsCollector(_OkCollector):
+    pass
+
+
+class PerCollectorArgsPlugin(DataPlugin):
+    """DataPlugin with two collectors, each with its own args model."""
+
+    __test__ = False  # Tells pytest to ignore this class
+
+    DATA_MODEL = DummyDataModel
+    CONNECTION_TYPE = MockConnectionManager
+    COLLECTOR = (AlphaArgsCollector, BetaArgsCollector)
+    COLLECTOR_ARGS = {
+        "AlphaArgsCollector": TokenTargetCollectorArgs,
+        "BetaArgsCollector": TargetCollectorArgs,
+    }
+    last_run_kwargs: Optional[dict] = None
+
+    def run(self, **kwargs):
+        PerCollectorArgsPlugin.last_run_kwargs = kwargs
+        return PluginResult(source="PerCollectorArgsPlugin", status=ExecutionStatus.OK)
+
+
+class NoCollectorArgsPlugin(PluginInterface[MockConnectionManager, None]):
+    """Declares COLLECTOR_ARGS but has no collector classes to validate them with."""
+
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = MockConnectionManager
+    COLLECTOR_ARGS = TokenTargetCollectorArgs
+
+    def run(self, **kwargs):
+        return PluginResult(source="NoCollectorArgsPlugin", status=ExecutionStatus.OK)
+
+
+def _run_files_executor(log_path, plugin_registry, plugins, **kwargs):
+    plugin_registry.plugins["QueueingArgsPlugin"] = QueueingArgsPlugin
+    plugin_registry.plugins["RaisingPlugin"] = RaisingPlugin
+    plugin_registry.plugins["ArgsModelPlugin"] = ArgsModelPlugin
+    plugin_registry.plugins["PerCollectorArgsPlugin"] = PerCollectorArgsPlugin
+    plugin_registry.plugins["NoCollectorArgsPlugin"] = NoCollectorArgsPlugin
+    plugin_registry.connection_managers["ScrubbableManager"] = ScrubbableManager
+    return PluginExecutor(
+        plugin_configs=[PluginConfig(plugins=plugins, **kwargs.pop("config_kwargs", {}))],
+        plugin_registry=plugin_registry,
+        system_info=SystemInfo(os_family=OSFamily.LINUX),
+        log_path=log_path,
+        **kwargs,
+    )
+
+
+def _warnings(caplog, text):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and text in r.getMessage()
+    ]
+
+
+def _assert_sentinel_not_logged(caplog, log_dir=None):
+    """The secret sentinel appears in no log record and, when given, in no run file."""
+    leaked = [r.getMessage() for r in caplog.records if ARGS_SENTINEL in r.getMessage()]
+    assert leaked == []
+    if log_dir is not None:
+        for name in (PLUGIN_ARGS_FILE, CONNECTION_CONFIG_FILE):
+            path = log_dir / name
+            if path.exists():
+                assert ARGS_SENTINEL not in path.read_text(encoding="utf-8"), name
+
+
+SCRUBBABLE_CONNECTION = {"ScrubbableManager": {"host": "h", "password": ARGS_SENTINEL}}
+SCRUBBED_CONNECTION = {"ScrubbableManager": {"host": "h", "password": MASK}}
+
+
+def test_plugin_args_file_lists_runs_in_order(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"QueueingArgsPlugin": {"extra": 1}},
+        config_kwargs={
+            "global_args": {"test_arg": "global"},
+            "post_action_plugins": [
+                PostActionPluginConfig(
+                    plugin="PostActionPlugin",
+                    plugin_args={"pa_arg": "x"},
+                    conditions=[PostActionCondition(status="ERROR")],
+                )
+            ],
+        },
+    )
+
+    results = executor.run_queue()
+
+    assert [r.source for r in results] == ["queueing", "testB", "PostActionPlugin"]
+    plugin_args_file = tmp_path / PLUGIN_ARGS_FILE
+    assert plugin_args_file.is_file()
+    records = _read_json(plugin_args_file)
+    assert records == [
+        {
+            "plugin": "QueueingArgsPlugin",
+            "post_action": False,
+            "args": {"test_arg": "global", "extra": 1},
+        },
+        {
+            "plugin": "TestPluginB",
+            "post_action": False,
+            "args": {"test_arg": "queued"},
+        },
+        {
+            "plugin": "PostActionPlugin",
+            "post_action": True,
+            "args": {"test_arg": "global", "pa_arg": "x"},
+        },
+    ]
+    assert executor.plugin_run_args == records
+    assert not (tmp_path / "connection_config.json").exists()
+
+
+def test_plugin_args_file_includes_plugin_that_raises(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"RaisingPlugin": {"foo": "bar"}, "TestPluginB": {"test_arg": "after"}},
+    )
+
+    results = executor.run_queue()
+
+    assert [r.source for r in results] == ["testB"]
+    records = _read_json(tmp_path / PLUGIN_ARGS_FILE)
+    assert records == [
+        {"plugin": "RaisingPlugin", "post_action": False, "args": {"foo": "bar"}},
+        {"plugin": "TestPluginB", "post_action": False, "args": {"test_arg": "after"}},
+    ]
+
+
+def test_plugin_args_masks_analyzer_and_collector_args_secrets(tmp_path, plugin_registry):
+    ArgsModelPlugin.last_run_kwargs = None
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {
+            "ArgsModelPlugin": {
+                "analysis": True,
+                "analysis_args": {"pattern": "fail", "api_token": ARGS_SENTINEL},
+                "collection_args": {"target": "gpu", "api_token": ARGS_SENTINEL},
+            }
+        },
+    )
+
+    results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    # the plugin itself still gets the real args
+    assert ArgsModelPlugin.last_run_kwargs["analysis_args"]["api_token"] == ARGS_SENTINEL
+    plugin_args_file = tmp_path / PLUGIN_ARGS_FILE
+    assert ARGS_SENTINEL not in plugin_args_file.read_text(encoding="utf-8")
+    assert _read_json(plugin_args_file) == [
+        {
+            "plugin": "ArgsModelPlugin",
+            "post_action": False,
+            "args": {
+                "analysis": True,
+                "analysis_args": {"pattern": "fail", "api_token": MASK},
+                "collection_args": {"html_view": False, "target": "gpu", "api_token": MASK},
+            },
+        }
+    ]
+
+
+def test_invalid_collection_args_left_out_with_warning(tmp_path, plugin_registry, caplog):
+    ArgsModelPlugin.last_run_kwargs = None
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {
+            "ArgsModelPlugin": {
+                "collection": False,
+                "collection_args": {"not_a_field": ARGS_SENTINEL},
+            }
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.source for r in results] == ["ArgsModelPlugin"]
+    assert ArgsModelPlugin.last_run_kwargs == {
+        "collection": False,
+        "collection_args": {"not_a_field": ARGS_SENTINEL},
+    }
+    plugin_args_file = tmp_path / PLUGIN_ARGS_FILE
+    assert ARGS_SENTINEL not in plugin_args_file.read_text(encoding="utf-8")
+    assert _read_json(plugin_args_file) == [
+        {"plugin": "ArgsModelPlugin", "post_action": False, "args": {"collection": False}}
+    ]
+    collector_warnings = _warnings(caplog, "for collector _OkCollector")
+    assert len(collector_warnings) == 1, collector_warnings
+    assert "ArgsModelPlugin" in collector_warnings[0]
+    assert collector_warnings[0].endswith("validation failed (not_a_field: extra_forbidden)")
+    key_warnings = [m for m in _warnings(caplog, "collection_args") if "for collector" not in m]
+    assert len(key_warnings) == 1, key_warnings
+    assert "ArgsModelPlugin" in key_warnings[0]
+    assert PLUGIN_ARGS_FILE in key_warnings[0]
+    _assert_sentinel_not_logged(caplog)
+
+
+def test_per_collector_collection_args_keyed_by_collector(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {
+            "PerCollectorArgsPlugin": {
+                "collection_args": {
+                    "AlphaArgsCollector": {"target": "gpu", "api_token": ARGS_SENTINEL},
+                    "BetaArgsCollector": {"target": "nic"},
+                }
+            }
+        },
+    )
+
+    executor.run_queue()
+
+    plugin_args_file = tmp_path / PLUGIN_ARGS_FILE
+    assert ARGS_SENTINEL not in plugin_args_file.read_text(encoding="utf-8")
+    assert _read_json(plugin_args_file)[0]["args"] == {
+        "collection_args": {
+            "AlphaArgsCollector": {"html_view": False, "target": "gpu", "api_token": MASK},
+            "BetaArgsCollector": {"html_view": False, "target": "nic"},
+        }
+    }
+
+
+def test_per_collector_collection_args_shared_by_all_collectors(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"PerCollectorArgsPlugin": {"collection_args": {"target": "gpu"}}},
+    )
+
+    executor.run_queue()
+
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE)[0]["args"] == {
+        "collection_args": {
+            "AlphaArgsCollector": {"html_view": False, "target": "gpu", "api_token": None},
+            "BetaArgsCollector": {"html_view": False, "target": "gpu"},
+        }
+    }
+
+
+def test_connection_config_file_masks_secrets(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections=dict(SCRUBBABLE_CONNECTION),
+    )
+
+    results = executor.run_queue()
+
+    assert len(results) == 1
+    assert results[0].status == ExecutionStatus.OK
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == SCRUBBED_CONNECTION
+    assert (tmp_path / PLUGIN_ARGS_FILE).is_file()
+
+
+def test_connection_without_args_model_left_out_with_warning(tmp_path, plugin_registry, caplog):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={
+            "MockConnectionManager": {"host": "h", "password": ARGS_SENTINEL},
+            **SCRUBBABLE_CONNECTION,
+        },
+    )
+
+    with caplog.at_level(logging.WARNING):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == SCRUBBED_CONNECTION
+    warnings = _warnings(caplog, "MockConnectionManager")
+    assert len(warnings) == 1, warnings
+    assert "connection_config.json" in warnings[0]
+
+
+def test_no_run_files_without_log_path(tmp_path, plugin_registry, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    executor = _run_files_executor(
+        None,
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections=dict(SCRUBBABLE_CONNECTION),
+    )
+
+    results = executor.run_queue()
+
+    assert len(results) == 1
+    assert executor.plugin_run_args == [{"plugin": "TestPluginB", "post_action": False, "args": {}}]
+    assert list(tmp_path.rglob(PLUGIN_ARGS_FILE)) == []
+    assert list(tmp_path.rglob("connection_config.json")) == []
+
+
+def test_run_file_write_failure_is_logged_and_does_not_raise(tmp_path, plugin_registry, caplog):
+    log_path = tmp_path / "not_a_dir"
+    log_path.write_text("", encoding="utf-8")
+    executor = _run_files_executor(
+        str(log_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections=dict(SCRUBBABLE_CONNECTION),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        results = executor.run_queue()
+
+    assert len(results) == 1
+    assert results[0].status == ExecutionStatus.OK
+    error_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any(PLUGIN_ARGS_FILE in m for m in error_messages), error_messages
+    assert any("connection_config.json" in m for m in error_messages), error_messages
+    assert log_path.is_file()
+
+
+def _assert_plugin_args_saved(tmp_path):
+    records = _read_json(tmp_path / PLUGIN_ARGS_FILE)
+    assert records == [
+        {"plugin": "QueueingArgsPlugin", "post_action": False, "args": {"extra": 1}},
+        {"plugin": "TestPluginB", "post_action": False, "args": {"test_arg": "queued"}},
+    ]
+
+
+def test_plugin_args_written_when_close_connections_raises(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path), plugin_registry, {"QueueingArgsPlugin": {"extra": 1}}
+    )
+
+    with patch.object(PluginExecutor, "_close_connections", side_effect=RuntimeError("close boom")):
+        with pytest.raises(RuntimeError, match="close boom"):
+            executor.run_queue()
+
+    _assert_plugin_args_saved(tmp_path)
+
+
+def test_plugin_args_written_when_result_collator_raises(tmp_path, plugin_registry):
+    plugin_registry.result_collators = {"RaisingCollator": RaisingCollator}
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"QueueingArgsPlugin": {"extra": 1}},
+        config_kwargs={"result_collators": {"RaisingCollator": {}}},
+    )
+
+    with pytest.raises(RuntimeError, match="collator boom"):
+        executor.run_queue()
+
+    _assert_plugin_args_saved(tmp_path)
+
+
+def test_plugin_args_written_when_post_actions_raise(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path), plugin_registry, {"QueueingArgsPlugin": {"extra": 1}}
+    )
+
+    with patch.object(PluginExecutor, "_run_post_actions", side_effect=RuntimeError("post boom")):
+        with pytest.raises(RuntimeError, match="post boom"):
+            executor.run_queue()
+
+    _assert_plugin_args_saved(tmp_path)
+
+
+class ExternalCredArgs(BaseModel):
+    """Plain BaseModel params (not a ConnectionParams); SecretStr masks itself in JSON."""
+
+    host: str
+    bmc_cred: SecretStr
+
+
+class ExternalCredManager(MockConnectionManager):
+    """Only known through a plugin's CONNECTION_TYPE, never put in the registry."""
+
+    CONNECTION_ARGS_MODEL = ExternalCredArgs
+
+
+class ExternalCredPlugin(PluginInterface[ExternalCredManager, None]):
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = ExternalCredManager
+
+    def run(self, **kwargs):
+        return PluginResult(source="ExternalCredPlugin", status=ExecutionStatus.OK)
+
+
+EXTERNAL_CONNECTION = {ExternalCredManager.__name__: {"host": "h", "bmc_cred": ARGS_SENTINEL}}
+SCRUBBED_EXTERNAL_CONNECTION = {ExternalCredManager.__name__: {"host": "h", "bmc_cred": MASK}}
+
+
+def test_connection_config_scrubs_external_manager(tmp_path, plugin_registry):
+    # a plain BaseModel params model (not a ConnectionParams) is dumped as is, SecretStr masked
+    assert not issubclass(ExternalCredArgs, ConnectionParams)
+    plugin_registry.plugins["ExternalCredPlugin"] = ExternalCredPlugin
+    assert ExternalCredManager.__name__ not in plugin_registry.connection_managers
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"ExternalCredPlugin": {}},
+        connections=dict(EXTERNAL_CONNECTION),
+    )
+
+    executor.run_queue()
+
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == SCRUBBED_EXTERNAL_CONNECTION
+
+
+def test_connection_config_scrubs_external_manager_of_post_action(tmp_path, plugin_registry):
+    plugin_registry.plugins["ExternalCredPlugin"] = ExternalCredPlugin
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections=dict(EXTERNAL_CONNECTION),
+        config_kwargs={
+            "post_action_plugins": [
+                PostActionPluginConfig(
+                    plugin="ExternalCredPlugin",
+                    conditions=[PostActionCondition(status="ERROR")],
+                )
+            ]
+        },
+    )
+
+    executor.run_queue()
+
+    assert _read_json(tmp_path / "connection_config.json") == SCRUBBED_EXTERNAL_CONNECTION
+
+
+def test_run_queue_twice_only_saves_second_run(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path), plugin_registry, {"TestPluginB": {"test_arg": "first"}}
+    )
+    executor.run_queue()
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE) == [
+        {"plugin": "TestPluginB", "post_action": False, "args": {"test_arg": "first"}}
+    ]
+
+    executor.plugin_config.plugins = {"TestPluginB": {"test_arg": "second"}}
+    results = executor.run_queue()
+
+    assert len(results) == 1
+    second = [{"plugin": "TestPluginB", "post_action": False, "args": {"test_arg": "second"}}]
+    assert executor.plugin_run_args == second
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE) == second
+
+
+class NoConnectionPlugin(PluginInterface[MockConnectionManager, None]):
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = None
+
+    def run(self, **kwargs):
+        return PluginResult(source="NoConnectionPlugin", status=ExecutionStatus.OK)
+
+
+def test_connection_config_written_with_plugin_without_connection_type(tmp_path, plugin_registry):
+    plugin_registry.plugins["NoConnectionPlugin"] = NoConnectionPlugin
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"NoConnectionPlugin": {}, "TestPluginB": {}},
+        connections=dict(SCRUBBABLE_CONNECTION),
+    )
+
+    results = executor.run_queue()
+
+    assert [r.source for r in results] == ["NoConnectionPlugin", "testB"]
+    assert _read_json(tmp_path / "connection_config.json") == SCRUBBED_CONNECTION
+
+
+class _LookupFailsRegistry(dict):
+    """Plugin mapping whose lookup of one name raises a non-KeyError, like a broken lazy import."""
+
+    def __init__(self, broken_name, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.broken_name = broken_name
+
+    def get(self, key, default=None):
+        if key == self.broken_name:
+            raise ImportError(f"cannot import {key}")
+        return super().get(key, default)
+
+
+def test_plugin_lookup_failure_still_writes_connection_config(tmp_path, plugin_registry, caplog):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}, "BrokenLookupPlugin": {}},
+        connections=dict(SCRUBBABLE_CONNECTION),
+    )
+    executor.plugin_registry.plugins = _LookupFailsRegistry(
+        "BrokenLookupPlugin", executor.plugin_registry.plugins
+    )
+
+    with caplog.at_level(logging.WARNING):
+        results = executor.run_queue()
+
+    assert [r.source for r in results] == ["testB"]
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == SCRUBBED_CONNECTION
+    warnings = _warnings(caplog, "not looked up")
+    assert len(warnings) == 1, warnings
+    assert "BrokenLookupPlugin" in warnings[0]
+
+
+class RegisteredOddManager(MockConnectionManager):
+    CONNECTION_ARGS_MODEL = ExternalCredArgs
+
+
+# Same __name__ as the registered RegisteredOddManager, but has no args model
+ShadowRegisteredOddManager = type(
+    "RegisteredOddManager", (MockConnectionManager,), {"CONNECTION_ARGS_MODEL": None}
+)
+
+
+class ShadowManagerPlugin(PluginInterface[MockConnectionManager, None]):
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = ShadowRegisteredOddManager
+
+    def run(self, **kwargs):
+        return PluginResult(source="ShadowManagerPlugin", status=ExecutionStatus.OK)
+
+
+def test_connection_config_registered_manager_wins_over_plugin_declared(tmp_path, plugin_registry):
+    plugin_registry.connection_managers["RegisteredOddManager"] = RegisteredOddManager
+    plugin_registry.plugins["ShadowManagerPlugin"] = ShadowManagerPlugin
+    assert ShadowRegisteredOddManager.__name__ == RegisteredOddManager.__name__
+    assert ShadowRegisteredOddManager is not RegisteredOddManager
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"ShadowManagerPlugin": {}},
+        connections={"RegisteredOddManager": {"host": "h", "bmc_cred": ARGS_SENTINEL}},
+    )
+
+    executor.run_queue()
+
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == {"RegisteredOddManager": {"host": "h", "bmc_cred": MASK}}
+
+
+def test_connection_failing_validation_left_out_with_warning(tmp_path, plugin_registry, caplog):
+    # Registered managers validate their config when the executor is built, so use an external
+    # manager of a post-action that never fires: its config is only validated for the file.
+    plugin_registry.plugins["ExternalCredPlugin"] = ExternalCredPlugin
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        # host missing, and an extra password the model does not know
+        connections={
+            ExternalCredManager.__name__: {"bmc_cred": ARGS_SENTINEL, "password": ARGS_SENTINEL}
+        },
+        config_kwargs={
+            "post_action_plugins": [
+                PostActionPluginConfig(
+                    plugin="ExternalCredPlugin",
+                    conditions=[PostActionCondition(status="ERROR")],
+                )
+            ]
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    assert not (tmp_path / "connection_config.json").exists()
+    assert (tmp_path / PLUGIN_ARGS_FILE).is_file()
+    warnings = _warnings(caplog, ExternalCredManager.__name__)
+    assert len(warnings) == 1, warnings
+    assert "connection_config.json" in warnings[0]
+    assert "validation failed" in warnings[0]
+    # with no connection left the file is skipped, and that is logged too
+    assert _warnings(caplog, "no connection config could be scrubbed")
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_unknown_connection_manager_left_out_with_warning(tmp_path, plugin_registry, caplog):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={"UnknownManager": {"password": ARGS_SENTINEL}, **SCRUBBABLE_CONNECTION},
+    )
+
+    with caplog.at_level(logging.WARNING):
+        executor.run_queue()
+
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == SCRUBBED_CONNECTION
+    warnings = [m for m in _warnings(caplog, "UnknownManager") if "connection_config.json" in m]
+    assert len(warnings) == 1, warnings
+
+
+def _run_collection_args(tmp_path, plugin_registry, plugin, collection_args, caplog):
+    executor = _run_files_executor(
+        str(tmp_path), plugin_registry, {plugin: {"collection_args": collection_args}}
+    )
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    plugin_args_file = tmp_path / PLUGIN_ARGS_FILE
+    assert ARGS_SENTINEL not in plugin_args_file.read_text(encoding="utf-8")
+    return _read_json(plugin_args_file)[0]["args"]
+
+
+def test_keyed_collection_args_stray_key_ignored(tmp_path, plugin_registry, caplog):
+    PerCollectorArgsPlugin.last_run_kwargs = None
+    collection_args = {
+        "AlphaArgsCollector": {"target": "gpu", "api_token": ARGS_SENTINEL},
+        "bar": 2,
+    }
+
+    args = _run_collection_args(
+        tmp_path, plugin_registry, "PerCollectorArgsPlugin", collection_args, caplog
+    )
+
+    assert args == {
+        "collection_args": {
+            "AlphaArgsCollector": {"html_view": False, "target": "gpu", "api_token": MASK}
+        }
+    }
+    assert PerCollectorArgsPlugin.last_run_kwargs == {"collection_args": collection_args}
+    assert _warnings(caplog, "collection_args") == []
+
+
+def test_single_collector_args_keyed_by_collector_recorded_flat(tmp_path, plugin_registry, caplog):
+    args = _run_collection_args(
+        tmp_path,
+        plugin_registry,
+        "ArgsModelPlugin",
+        {"_OkCollector": {"target": "gpu", "api_token": ARGS_SENTINEL}},
+        caplog,
+    )
+
+    assert args == {"collection_args": {"html_view": False, "target": "gpu", "api_token": MASK}}
+
+
+def test_one_collector_failing_validation_keeps_the_other(tmp_path, plugin_registry, caplog):
+    args = _run_collection_args(
+        tmp_path,
+        plugin_registry,
+        "PerCollectorArgsPlugin",
+        {
+            "AlphaArgsCollector": {"not_a_field": ARGS_SENTINEL},
+            "BetaArgsCollector": {"target": "nic"},
+        },
+        caplog,
+    )
+
+    assert args == {"collection_args": {"BetaArgsCollector": {"html_view": False, "target": "nic"}}}
+    warnings = _warnings(caplog, "collection_args")
+    assert len(warnings) == 1, warnings
+    assert "AlphaArgsCollector" in warnings[0]
+    assert "BetaArgsCollector" not in warnings[0]
+    assert "validation failed" in warnings[0]
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_every_collector_failing_validation_leaves_key_out(tmp_path, plugin_registry, caplog):
+    args = _run_collection_args(
+        tmp_path,
+        plugin_registry,
+        "PerCollectorArgsPlugin",
+        {
+            "AlphaArgsCollector": {"not_a_field": ARGS_SENTINEL},
+            "BetaArgsCollector": {"api_token": ARGS_SENTINEL},
+        },
+        caplog,
+    )
+
+    assert args == {}
+    collector_warnings = _warnings(caplog, "for collector")
+    assert len(collector_warnings) == 2, collector_warnings
+    key_warnings = [m for m in _warnings(caplog, "collection_args") if "for collector" not in m]
+    assert len(key_warnings) == 1, key_warnings
+    assert "PerCollectorArgsPlugin" in key_warnings[0]
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_collection_args_without_collector_classes_left_out(tmp_path, plugin_registry, caplog):
+    args = _run_collection_args(
+        tmp_path,
+        plugin_registry,
+        "NoCollectorArgsPlugin",
+        {"target": "gpu", "api_token": ARGS_SENTINEL},
+        caplog,
+    )
+
+    assert args == {}
+    warnings = _warnings(caplog, "collection_args")
+    assert len(warnings) == 1, warnings
+    assert "NoCollectorArgsPlugin" in warnings[0]
+    assert "collector classes" in warnings[0]
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_invalid_analysis_args_not_logged_or_written(tmp_path, plugin_registry, caplog):
+    ArgsModelPlugin.last_run_kwargs = None
+    analysis_args = {"api_token": ARGS_SENTINEL, "not_a_field": ARGS_SENTINEL}
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"ArgsModelPlugin": {"analysis": True, "analysis_args": analysis_args}},
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    assert ArgsModelPlugin.last_run_kwargs == {"analysis": True, "analysis_args": analysis_args}
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE)[0]["args"] == {"analysis": True}
+    warnings = _warnings(caplog, "analysis_args")
+    assert len(warnings) == 1, warnings
+    assert "validation failed" in warnings[0]
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_connection_config_given_as_model_instance_is_scrubbed(tmp_path, plugin_registry):
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={"ScrubbableManager": ScrubbableCredArgs(host="h", password=ARGS_SENTINEL)},
+    )
+
+    executor.run_queue()
+
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == SCRUBBED_CONNECTION
+
+
+def test_multi_collector_none_collection_args_recorded_as_null(tmp_path, plugin_registry):
+    # merge_plugin_run_args drops a None collection_args from the plugin config before run(),
+    # so record a run payload that holds it directly.
+    executor = _run_files_executor(str(tmp_path), plugin_registry, {})
+
+    executor._record_plugin_run_args(
+        "PerCollectorArgsPlugin",
+        PerCollectorArgsPlugin,
+        {"collection_args": None},
+        post_action=False,
+    )
+
+    assert executor.plugin_run_args == [
+        {
+            "plugin": "PerCollectorArgsPlugin",
+            "post_action": False,
+            "args": {"collection_args": None},
+        }
+    ]
+
+
+class _OpaqueArg:
+    def __str__(self):
+        return "opaque-arg"
+
+
+def test_non_json_run_kwarg_recorded_as_str(tmp_path, plugin_registry, caplog):
+    ArgsModelPlugin.last_run_kwargs = None
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"ArgsModelPlugin": {"analysis": False, "thing": _OpaqueArg()}},
+    )
+
+    with caplog.at_level(logging.WARNING):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    assert ArgsModelPlugin.last_run_kwargs is not None
+    assert isinstance(ArgsModelPlugin.last_run_kwargs["thing"], _OpaqueArg)
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE)[0]["args"] == {
+        "analysis": False,
+        "thing": "opaque-arg",
+    }
+    assert _warnings(caplog, "thing") == []
+
+
+class CheckedAnalyzerArgs(AnalyzerArgs):
+    """Analyzer args whose validator echoes the input value in its error message."""
+
+    label: str = "ok"
+
+    @field_validator("label")
+    @classmethod
+    def _check_label(cls, v: str) -> str:
+        if v != "ok":
+            raise ValueError(f"bad value {v}")
+        return v
+
+
+class CheckedAnalysisPlugin(PluginInterface[MockConnectionManager, None]):
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = MockConnectionManager
+    ANALYZER_ARGS = CheckedAnalyzerArgs
+
+    def run(self, **kwargs):
+        return PluginResult(source="CheckedAnalysisPlugin", status=ExecutionStatus.OK)
+
+
+def test_validator_error_message_not_logged_for_args(tmp_path, plugin_registry, caplog):
+    plugin_registry.plugins["CheckedAnalysisPlugin"] = CheckedAnalysisPlugin
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"CheckedAnalysisPlugin": {"analysis_args": {"label": ARGS_SENTINEL}}},
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE)[0]["args"] == {}
+    warnings = _warnings(caplog, "analysis_args")
+    assert len(warnings) == 1, warnings
+    assert warnings[0].endswith("validation failed (label: value_error)")
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+class CheckedCredArgs(ConnectionParams):
+    """Params model whose validator echoes the input value in its error message."""
+
+    host: str
+    password: Optional[SecretStr] = None
+
+    @field_validator("host")
+    @classmethod
+    def _check_host(cls, v: str) -> str:
+        if v != "h":
+            raise ValueError(f"bad value {v}")
+        return v
+
+
+class CheckedCredManager(MockConnectionManager):
+    """Only known through a plugin's CONNECTION_TYPE, never put in the registry."""
+
+    CONNECTION_ARGS_MODEL = CheckedCredArgs
+
+
+class CheckedCredPlugin(PluginInterface[CheckedCredManager, None]):
+    __test__ = False  # Tells pytest to ignore this class
+
+    CONNECTION_TYPE = CheckedCredManager
+
+    def run(self, **kwargs):
+        return PluginResult(source="CheckedCredPlugin", status=ExecutionStatus.OK)
+
+
+def test_validator_error_message_not_logged_for_connection(tmp_path, plugin_registry, caplog):
+    # A post-action that never fires, so the config is only validated for the file
+    plugin_registry.plugins["CheckedCredPlugin"] = CheckedCredPlugin
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={
+            CheckedCredManager.__name__: {"host": ARGS_SENTINEL, "password": ARGS_SENTINEL},
+            **SCRUBBABLE_CONNECTION,
+        },
+        config_kwargs={
+            "post_action_plugins": [
+                PostActionPluginConfig(
+                    plugin="CheckedCredPlugin",
+                    conditions=[PostActionCondition(status="ERROR")],
+                )
+            ]
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    assert _read_json(tmp_path / "connection_config.json") == SCRUBBED_CONNECTION
+    warnings = _warnings(caplog, CheckedCredManager.__name__)
+    assert len(warnings) == 1, warnings
+    assert warnings[0].endswith("validation failed (host: value_error)")
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_connection_config_instance_of_other_model_scrubbed_as_is(tmp_path, plugin_registry):
+    # MockConnectionManager has no CONNECTION_ARGS_MODEL and keeps a model instance as given,
+    # so the instance is dumped through its own model_dump(mode="json"), not re-validated.
+    assert MockConnectionManager.CONNECTION_ARGS_MODEL is None
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={"MockConnectionManager": ScrubbableCredArgs(host="h", password=ARGS_SENTINEL)},
+    )
+
+    results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    config_file = tmp_path / "connection_config.json"
+    assert ARGS_SENTINEL not in config_file.read_text(encoding="utf-8")
+    assert _read_json(config_file) == {"MockConnectionManager": {"host": "h", "password": MASK}}
+
+
+class _SecretRepr:
+    """Arbitrary object without a serializer; its str/repr is the secret."""
+
+    def __str__(self) -> str:
+        return ARGS_SENTINEL
+
+    __repr__ = __str__
+
+
+class UndumpableCredArgs(ConnectionParams):
+    """Params model whose JSON dump raises: an arbitrary-type field without a serializer."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    host: str
+    handle: _SecretRepr
+
+
+class UndumpableManager(MockConnectionManager):
+    CONNECTION_ARGS_MODEL = UndumpableCredArgs
+
+
+def test_connection_json_dump_raising_left_out_without_secret(tmp_path, plugin_registry, caplog):
+    plugin_registry.connection_managers["UndumpableManager"] = UndumpableManager
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={
+            "UndumpableManager": UndumpableCredArgs(host="h", handle=_SecretRepr()),
+            **SCRUBBABLE_CONNECTION,
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    assert _read_json(tmp_path / CONNECTION_CONFIG_FILE) == SCRUBBED_CONNECTION
+    warnings = _warnings(caplog, "UndumpableManager")
+    assert len(warnings) == 1, warnings
+    assert warnings[0].endswith("PydanticSerializationError raised")
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+class UndumpableAnalyzerArgs(AnalyzerArgs):
+    """Analyzer args whose JSON dump raises: an arbitrary-type field without a serializer."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+
+    handle: _SecretRepr
+
+
+def test_args_json_dump_raising_left_out_without_secret(tmp_path, plugin_registry, caplog):
+    ArgsModelPlugin.last_run_kwargs = None
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {
+            "TestPluginB": {"test_arg": "ok"},
+            "ArgsModelPlugin": {
+                "analysis": False,
+                "analysis_args": UndumpableAnalyzerArgs(handle=_SecretRepr()),
+            },
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK, ExecutionStatus.OK]
+    assert ArgsModelPlugin.last_run_kwargs is not None
+    assert isinstance(ArgsModelPlugin.last_run_kwargs["analysis_args"], UndumpableAnalyzerArgs)
+    assert _read_json(tmp_path / PLUGIN_ARGS_FILE) == [
+        {"plugin": "TestPluginB", "post_action": False, "args": {"test_arg": "ok"}},
+        {"plugin": "ArgsModelPlugin", "post_action": False, "args": {"analysis": False}},
+    ]
+    warnings = _warnings(caplog, "analysis_args")
+    assert len(warnings) == 1, warnings
+    assert "ArgsModelPlugin" in warnings[0]
+    assert warnings[0].endswith("PydanticSerializationError raised")
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+def test_non_model_analysis_args_without_args_model_left_out(tmp_path, plugin_registry, caplog):
+    assert getattr(QueueingArgsPlugin, "ANALYZER_ARGS", None) is None
+    executor = _run_files_executor(
+        str(tmp_path),
+        plugin_registry,
+        {"QueueingArgsPlugin": {"extra": 1, "analysis_args": _SecretRepr()}},
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        results = executor.run_queue()
+
+    assert [r.source for r in results] == ["queueing", "testB"]
+    records = _read_json(tmp_path / PLUGIN_ARGS_FILE)
+    assert records[0] == {
+        "plugin": "QueueingArgsPlugin",
+        "post_action": False,
+        "args": {"extra": 1},
+    }
+    warnings = _warnings(caplog, "analysis_args")
+    assert len(warnings) == 1, warnings
+    assert "QueueingArgsPlugin" in warnings[0]
+    assert "not a pydantic model" in warnings[0]
+    _assert_sentinel_not_logged(caplog, tmp_path)
+
+
+class SshStubManager(MockConnectionManager):
+    """Validates SSHConnectionParams like InBandConnectionManager, but never connects."""
+
+    CONNECTION_ARGS_MODEL = SSHConnectionParams
+
+
+def test_connection_config_pkey_path_written_masked(tmp_path, plugin_registry):
+    # the key is generated at runtime, nothing is stored in the repo
+    key_file = tmp_path / "keys" / "id_test"
+    key_file.parent.mkdir()
+    RSAKey.generate(2048).write_private_key_file(str(key_file))
+    plugin_registry.connection_managers["SshStubManager"] = SshStubManager
+    log_dir = tmp_path / "logs"
+    executor = _run_files_executor(
+        str(log_dir),
+        plugin_registry,
+        {"TestPluginB": {}},
+        connections={
+            "SshStubManager": {
+                "hostname": "test_host",
+                "username": "test_user",
+                "pkey": str(key_file),
+                "password": ARGS_SENTINEL,
+            }
+        },
+    )
+
+    results = executor.run_queue()
+
+    assert [r.status for r in results] == [ExecutionStatus.OK]
+    config_file = log_dir / CONNECTION_CONFIG_FILE
+    text = config_file.read_text(encoding="utf-8")
+    assert ARGS_SENTINEL not in text
+    assert "PRIVATE KEY" not in text
+    written = _read_json(config_file)["SshStubManager"]
+    assert written["pkey"] == MASK
+    assert written["password"] == MASK
+    assert written["hostname"] == "test_host"

@@ -41,6 +41,7 @@ from nodescraper.configbuilder import ConfigBuilder
 from nodescraper.configregistry import ConfigRegistry
 from nodescraper.enums import ExecutionStatus, SystemInteractionLevel, SystemLocation
 from nodescraper.models import PluginConfig, PluginResult, SystemInfo, TaskResult
+from nodescraper.models import systeminfo as systeminfo_mod
 from nodescraper.pluginexecutor import PluginExecutor
 from nodescraper.pluginregistry import PluginRegistry
 from nodescraper.resultcollators.tablesummary import TableSummary
@@ -51,6 +52,9 @@ def get_system_info(args: argparse.Namespace) -> SystemInfo:
 
     Args:
         args (argparse.Namespace): parsed args
+
+    The deprecated system location (``--sys-location`` or the connection config
+    ``sys_location`` key) is only applied while ``SYSTEM_LOCATION_ENABLED`` is True.
 
     Raises:
         argparse.ArgumentTypeError: if system location arg is invalid
@@ -73,15 +77,80 @@ def get_system_info(args: argparse.Namespace) -> SystemInfo:
     if args.sys_platform:
         system_info.platform = args.sys_platform
 
-    conn = getattr(args, "connection_config", None) or {}
-    location_name = args.sys_location or conn.get("sys_location")
-    if location_name:
-        try:
-            system_info.location = getattr(SystemLocation, str(location_name).upper())
-        except Exception as e:
-            raise argparse.ArgumentTypeError("Invalid input for system location") from e
+    # Deprecated: only honour sys_location while the kill switch is on.
+    if systeminfo_mod.SYSTEM_LOCATION_ENABLED:
+        conn = getattr(args, "connection_config", None) or {}
+        location_name = getattr(args, "sys_location", None) or conn.get("sys_location")
+        if location_name:
+            try:
+                system_info.location = getattr(SystemLocation, str(location_name).upper())
+            except Exception as e:
+                raise argparse.ArgumentTypeError("Invalid input for system location") from e
 
     return system_info
+
+
+def warn_if_sys_location_used(
+    args: argparse.Namespace, system_info: SystemInfo, logger: logging.Logger
+) -> None:
+    """Log a deprecation warning when the deprecated system location is set anywhere.
+
+    The location can come from ``--sys-location``, a ``sys_location`` key in
+    ``--connection-config`` or ``location`` in ``--system-config``. When
+    ``SYSTEM_LOCATION_ENABLED`` is False the warning also says the value is ignored.
+
+    Args:
+        args (argparse.Namespace): parsed args
+        system_info (SystemInfo): system info built from the args
+        logger (logging.Logger): logger instance
+
+    Returns:
+        None
+    """
+    conn = getattr(args, "connection_config", None) or {}
+    used = (
+        getattr(args, "sys_location", None) is not None
+        or (isinstance(conn, dict) and "sys_location" in conn)
+        or system_info.location is not None
+    )
+    if not used:
+        return
+    if systeminfo_mod.SYSTEM_LOCATION_ENABLED:
+        logger.warning("%s", systeminfo_mod.SYSTEM_LOCATION_DEPRECATION_MSG)
+    else:
+        logger.warning(
+            "%s The system location setting is disabled and is being ignored.",
+            systeminfo_mod.SYSTEM_LOCATION_DEPRECATION_MSG,
+        )
+
+
+def get_log_name_slug(system_info: SystemInfo) -> str:
+    """Return the system name in a form safe for log directory and csv names.
+
+    Args:
+        system_info (SystemInfo): system info instance
+
+    Returns:
+        str: lower-cased name with '-' and '.' replaced by '_', or "" when no name is set
+    """
+    if not system_info.name:
+        return ""
+    return system_info.name.lower().replace("-", "_").replace(".", "_")
+
+
+def build_run_dir_name(sname: str, timestamp: str) -> str:
+    """Build the run log directory name.
+
+    Args:
+        sname (str): system name slug from get_log_name_slug, may be empty
+        timestamp (str): run timestamp
+
+    Returns:
+        str: scraper_logs_<sname>_<timestamp>, or scraper_logs_<timestamp> when sname is empty
+    """
+    if sname:
+        return f"scraper_logs_{sname}_{timestamp}"
+    return f"scraper_logs_{timestamp}"
 
 
 def get_plugin_configs(

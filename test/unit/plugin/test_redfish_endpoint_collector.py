@@ -23,17 +23,19 @@
 # SOFTWARE.
 #
 ###############################################################################
+import logging
 from unittest.mock import MagicMock
 
 import pytest
 
 from nodescraper.connection.redfish import RedfishGetResult
-from nodescraper.enums import EventCategory, ExecutionStatus
+from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
 from nodescraper.plugins.ooband.redfish_endpoint import (
     RedfishEndpointCollector,
     RedfishEndpointCollectorArgs,
 )
 from nodescraper.plugins.ooband.redfish_endpoint import endpoint_collector as ec
+from nodescraper.plugins.ooband.redfish_endpoint.known_defect import KnownDefect
 
 
 @pytest.fixture
@@ -719,3 +721,219 @@ def test_discover_tree_keeps_collection_pages_separate():
     assert first + "/1" in responses
     assert first + "/2" not in responses
     assert first + "/3" in responses
+
+
+def test_passed_uri_http_500_logs_warning_event(redfish_endpoint_collector, redfish_conn_mock):
+    uri = "/redfish/v1/Systems/1/LogServices/Log1"
+    redfish_endpoint_collector.logger = MagicMock()
+    redfish_conn_mock.run_get.return_value = RedfishGetResult(
+        path=uri,
+        success=False,
+        error=f"GET {uri} failed: 500 Internal Server Error",
+        status_code=500,
+    )
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(uris=[uri])
+    )
+    assert result.status == ExecutionStatus.ERROR
+    assert data is None
+    event = next(item for item in result.events if "HTTP 500" in item.description)
+    assert uri in event.description
+    assert event.priority == EventPriority.WARNING
+    assert event.data["uri"] == uri
+    assert event.data["http_status"] == 500
+    assert event.data["known_defect"] is False
+    levels = [call.args[0] for call in redfish_endpoint_collector.logger.log.call_args_list]
+    assert logging.WARNING in levels
+
+
+def test_known_http_500_is_warning_not_collection_error(
+    redfish_endpoint_collector, redfish_conn_mock
+):
+    uri = "/redfish/v1/Systems/1/LogServices/Log1"
+    redfish_endpoint_collector.logger = MagicMock()
+    redfish_conn_mock.run_get.return_value = RedfishGetResult(
+        path=uri,
+        success=False,
+        error=f"GET {uri} failed: 500 Internal Server Error",
+        status_code=500,
+    )
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(
+            uris=[uri],
+            known_defects=[KnownDefect(uri=uri, http_status=500)],
+        )
+    )
+    assert result.status == ExecutionStatus.WARNING
+    assert data is not None
+    assert data.responses == {}
+    assert data.http_statuses[uri] == 500
+    assert any("HTTP 500" in item.description for item in result.events)
+    levels = [call.args[0] for call in redfish_endpoint_collector.logger.log.call_args_list]
+    assert logging.WARNING in levels
+
+
+def test_known_http_500_with_other_success_stays_warning(
+    redfish_endpoint_collector, redfish_conn_mock
+):
+    good = "/redfish/v1/Systems/1"
+    bad = "/redfish/v1/Systems/1/LogServices/Log1"
+
+    def run_get(path):
+        if path == good:
+            return RedfishGetResult(path=path, success=True, data={"Id": "1"}, status_code=200)
+        return RedfishGetResult(
+            path=path,
+            success=False,
+            error="GET failed: 500 Internal Server Error",
+            status_code=500,
+        )
+
+    redfish_conn_mock.copy.return_value = redfish_conn_mock
+    redfish_conn_mock.run_get.side_effect = run_get
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(
+            uris=[good, bad],
+            max_workers=2,
+            known_defects=[KnownDefect(uri=bad, http_status=500)],
+        )
+    )
+    assert result.status == ExecutionStatus.WARNING
+    assert data is not None
+    assert data.responses[good]["Id"] == "1"
+    assert data.http_statuses[bad] == 500
+    assert any(bad in item.description and "HTTP 500" in item.description for item in result.events)
+
+
+def _partial_paged_result(path: str, status_code: int) -> RedfishGetResult:
+    return RedfishGetResult(
+        path=path,
+        success=True,
+        data={"Members": [{"@odata.id": f"{path}/1"}]},
+        status_code=status_code,
+    )
+
+
+def test_later_page_http_500_is_a_collection_failure(redfish_endpoint_collector, redfish_conn_mock):
+    uri = "/redfish/v1/Systems/1/LogServices/Log1/Entries"
+    redfish_conn_mock.run_get_paged.return_value = _partial_paged_result(uri, 500)
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(uris=[uri], follow_next_link=True)
+    )
+    assert result.status == ExecutionStatus.ERROR
+    assert data is None
+    event = next(item for item in result.events if "HTTP 500" in item.description)
+    assert event.priority == EventPriority.WARNING
+    assert event.data["known_defect"] is False
+
+
+def test_later_page_http_500_known_defect_keeps_status_not_partial_body(
+    redfish_endpoint_collector, redfish_conn_mock
+):
+    uri = "/redfish/v1/Systems/1/LogServices/Log1/Entries"
+    redfish_conn_mock.run_get_paged.return_value = _partial_paged_result(uri, 500)
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(
+            uris=[uri],
+            follow_next_link=True,
+            known_defects=[KnownDefect(uri=uri, http_status=500)],
+        )
+    )
+    assert result.status == ExecutionStatus.WARNING
+    assert data is not None
+    assert data.responses == {}
+    assert data.http_statuses[uri] == 500
+
+
+def test_later_page_http_500_concurrent_keeps_other_responses(
+    redfish_endpoint_collector, redfish_conn_mock
+):
+    good = "/redfish/v1/Systems/1"
+    bad = "/redfish/v1/Systems/1/LogServices/Log1/Entries"
+
+    def run_get_paged(path, max_pages=200):
+        if path == good:
+            return RedfishGetResult(path=path, success=True, data={"Id": "1"}, status_code=200)
+        return _partial_paged_result(path, 500)
+
+    redfish_conn_mock.copy.return_value = redfish_conn_mock
+    redfish_conn_mock.run_get_paged.side_effect = run_get_paged
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(
+            uris=[good, bad],
+            max_workers=2,
+            follow_next_link=True,
+            known_defects=[KnownDefect(uri=bad, http_status=500)],
+        )
+    )
+    assert result.status == ExecutionStatus.WARNING
+    assert data is not None
+    assert list(data.responses) == [good]
+    assert data.http_statuses == {bad: 500}
+
+
+def test_later_page_http_error_status_is_named_in_the_event(
+    redfish_endpoint_collector, redfish_conn_mock
+):
+    uri = "/redfish/v1/Systems/1/LogServices/Log1/Entries"
+    redfish_conn_mock.run_get_paged.return_value = _partial_paged_result(uri, 404)
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(uris=[uri], follow_next_link=True)
+    )
+    assert result.status == ExecutionStatus.ERROR
+    assert data is None
+    assert any("HTTP 404 on a later collection page" in item.description for item in result.events)
+
+
+def _tree_run_get(child: str):
+    def run_get(path):
+        if path == "/redfish/v1":
+            return RedfishGetResult(
+                path=path,
+                success=True,
+                data={"@odata.id": "/redfish/v1", "Systems": {"@odata.id": child}},
+                status_code=200,
+            )
+        return RedfishGetResult(
+            path=path,
+            success=False,
+            error=f"GET {path} failed: 500 Internal Server Error",
+            status_code=500,
+        )
+
+    return run_get
+
+
+def test_tree_discovery_honors_known_http_500_defect(redfish_endpoint_collector, redfish_conn_mock):
+    child = "/redfish/v1/Systems"
+    redfish_conn_mock.api_root = "redfish/v1"
+    redfish_conn_mock.run_get.side_effect = _tree_run_get(child)
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(
+            discover_tree=True,
+            known_defects=[KnownDefect(uri=child, http_status=500)],
+        )
+    )
+    assert result.status == ExecutionStatus.WARNING
+    assert f"known defect HTTP 500 for {child}" in result.message
+    assert data is not None
+    assert list(data.responses) == ["/redfish/v1"]
+    assert data.http_statuses == {child: 500}
+    event = next(item for item in result.events if "HTTP 500" in item.description)
+    assert event.data["known_defect"] is True
+
+
+def test_tree_discovery_http_500_without_known_defect_is_not_recorded(
+    redfish_endpoint_collector, redfish_conn_mock
+):
+    child = "/redfish/v1/Systems"
+    redfish_conn_mock.api_root = "redfish/v1"
+    redfish_conn_mock.run_get.side_effect = _tree_run_get(child)
+    result, data = redfish_endpoint_collector.collect_data(
+        args=RedfishEndpointCollectorArgs(discover_tree=True)
+    )
+    assert result.status == ExecutionStatus.OK
+    assert data is not None
+    assert data.http_statuses == {}
+    event = next(item for item in result.events if "HTTP 500" in item.description)
+    assert event.data["known_defect"] is False

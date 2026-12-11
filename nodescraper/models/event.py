@@ -83,6 +83,53 @@ class Event(BaseModel):
     priority: EventPriority
     system_id: Optional[str] = None
 
+    @property
+    def occurrences(self) -> list[datetime.datetime]:
+        """Timestamps of each occurrence represented by this event.
+
+        Grouped events (those with ``data["timestamps"]``) return one parsed
+        datetime per recorded occurrence.  Ungrouped events with a single
+        ``data["timestamp"]`` return that value.  All other events fall back to
+        ``[self.timestamp]`` (the moment the Event object was created).
+
+        Returns:
+            list[datetime.datetime]: One entry per occurrence, oldest first
+                when the analyzer preserves order.
+        """
+        raw_list = self.data.get("timestamps")
+        if isinstance(raw_list, list) and raw_list:
+            parsed = []
+            for ts in raw_list:
+                if isinstance(ts, datetime.datetime):
+                    parsed.append(ts)
+                elif isinstance(ts, str):
+                    try:
+                        parsed.append(
+                            datetime.datetime.fromisoformat(
+                                ts.replace(",", ".").replace("Z", "+00:00")
+                            )
+                        )
+                    except (ValueError, TypeError):
+                        continue
+            if parsed:
+                return parsed
+
+        raw_single = self.data.get("timestamp")
+        if raw_single is not None:
+            if isinstance(raw_single, datetime.datetime):
+                return [raw_single]
+            if isinstance(raw_single, str):
+                try:
+                    return [
+                        datetime.datetime.fromisoformat(
+                            raw_single.replace(",", ".").replace("Z", "+00:00")
+                        )
+                    ]
+                except (ValueError, TypeError):
+                    pass
+
+        return [self.timestamp]
+
     @field_validator("timestamp")
     @classmethod
     def validate_timestamp(cls, timestamp: datetime.datetime) -> datetime.datetime:

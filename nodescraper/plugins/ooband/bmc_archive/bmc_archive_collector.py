@@ -91,9 +91,9 @@ class BmcArchiveCollector(InBandDataCollector[BmcArchiveDataModel, BmcArchiveCol
         *,
         ignore_failed_read: bool,
     ) -> str:
-        tar_flags = "czf -"
+        tar_flags = "chzf -"
         if ignore_failed_read:
-            tar_flags = "czf - --ignore-failed-read"
+            tar_flags = "chzf - --ignore-failed-read"
         return f"tar {tar_flags} {shell_quote(path)} > {shell_quote(remote_archive)}"
 
     def _path_exists(self, path: str, *, sudo: bool, timeout: int) -> bool:

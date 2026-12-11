@@ -60,9 +60,11 @@ from nodescraper.plugins.ooband.oob_cper import oob_cper_collector as collector_
 class FakeShell:
     """In-memory remote filesystem answering the commands the collector uses."""
 
-    def __init__(self, files, sftp_ok=True):
+    def __init__(self, files, sftp_ok=True, links=None):
         self.files = dict(files)
         self.sftp_ok = sftp_ok
+        # Symlinked directories: link path -> target directory.
+        self.links = dict(links or {})
         self.commands = []
         self.client = MagicMock()
 
@@ -80,13 +82,22 @@ class FakeShell:
         words = shlex.split(command)
         arg = words[2] if words[0] == "test" else words[1]
         if command.startswith("test -d"):
-            code = 0 if arg.rstrip("/") in self._dirs() else 1
+            path = arg.rstrip("/")
+            code = 0 if self.links.get(path, path) in self._dirs() else 1
             return CommandArtifact(command=command, stdout="", stderr="", exit_code=code)
         if command.startswith("find"):
-            root = arg.rstrip("/") + "/"
-            out = "\n".join(p for p in sorted(self.files) if p.startswith(root))
+            path = arg.rstrip("/")
+            target = self.links.get(path)
+            if target is not None and not arg.endswith("/"):
+                # Like find, a symlink given without a trailing slash is not descended into.
+                return CommandArtifact(command=command, stdout="", stderr="", exit_code=0)
+            real = (target or path) + "/"
+            out = "\n".join(
+                path + "/" + p[len(real) :] for p in sorted(self.files) if p.startswith(real)
+            )
             return CommandArtifact(command=command, stdout=out, stderr="", exit_code=0)
         if command.startswith("base64"):
+            arg = self._resolve(arg)
             if arg not in self.files:
                 return CommandArtifact(
                     command=command, stdout="", stderr="No such file", exit_code=1
@@ -95,11 +106,17 @@ class FakeShell:
             return CommandArtifact(command=command, stdout=out, stderr="", exit_code=0)
         raise AssertionError(f"unexpected command {command}")
 
+    def _resolve(self, path):
+        for link, target in self.links.items():
+            if path.startswith(link + "/"):
+                return target + path[len(link) :]
+        return path
+
     def read_file(self, filename, encoding="utf-8", strip=True):
         if not self.sftp_ok:
             raise IOError("SFTP subsystem unavailable")
         return BinaryFileArtifact(
-            filename=os.path.basename(filename), contents=self.files[filename]
+            filename=os.path.basename(filename), contents=self.files[self._resolve(filename)]
         )
 
 
@@ -131,11 +148,11 @@ def test_plugin_registers_and_defaults():
     assert "OobCperPlugin" in PluginRegistry().plugins
 
     args = OobCperCollectorArgs()
-    assert [(s.controller, s.path) for s in args.sources] == [
-        ("BMC", "/var/lib/amd-bmc-ras"),
-        ("BMC", "/var/cper"),
-        ("AMC", "/var/lib/amd-amc-ras"),
-        ("AMC", "/run/initramfs/cper/amd-amc-ras"),
+    assert [(s.controller, s.path, s.fallback_paths) for s in args.sources] == [
+        ("BMC", "/var/lib/amd-bmc-ras", []),
+        ("BMC", "/var/lib/pldm-cper", ["/var/cper"]),
+        ("AMC", "/var/lib/amd-amc-ras", []),
+        ("AMC", "/run/initramfs/cper/amd-amc-ras", []),
     ]
     assert args.amc_username == "root"
     assert args.amc_password.get_secret_value() == "0penBmc"
@@ -181,6 +198,167 @@ def test_collect_bmc_and_amc(monkeypatch):
     amc.client.close.assert_called_once()
     # Command artifacts say which controller ran each command.
     assert any(a.command.startswith("[AMC] find") for a in result.artifacts)
+
+
+def test_symlinked_source_directory_is_followed(monkeypatch):
+    """A source directory that is a symlink to persistent storage is listed through the link."""
+    files = {
+        "/mnt/persist/lib/amd-bmc-ras/ras-error0.cper": b"cpu-cper-0",
+        "/mnt/persist/lib/amd-bmc-ras/ras_config0.json": b"{}",
+    }
+    shell = FakeShell(files, links={"/var/lib/amd-bmc-ras": "/mnt/persist/lib/amd-bmc-ras"})
+    collector = _make_collector(monkeypatch, shell)
+    bmc_only = [CperSourceSpec(name="CPU_CPERs", controller="BMC", path="/var/lib/amd-bmc-ras")]
+    result, data = collector.collect_data(OobCperCollectorArgs(sources=bmc_only))
+
+    source = data.sources[0]
+    assert source.status == "collected"
+    assert (source.file_count, source.cper_count) == (1, 1)
+    (cper,) = data.cper_files
+    assert cper.remote_path == "/var/lib/amd-bmc-ras/ras-error0.cper"
+    assert cper.relative_path == "ras-error0.cper"
+    assert cper.contents == b"cpu-cper-0"
+    assert ("find '/var/lib/amd-bmc-ras/' -type f", False) in shell.commands
+
+
+def test_symlinked_source_directory_without_files_is_empty(monkeypatch):
+    """Following the link does not invent files: an empty target is still reported as empty."""
+    shell = FakeShell(
+        {"/mnt/persist/lib/amd-bmc-ras/ras_config0.json": b"{}"},
+        links={"/var/lib/amd-bmc-ras": "/mnt/persist/lib/amd-bmc-ras"},
+    )
+    collector = _make_collector(monkeypatch, shell)
+    bmc_only = [CperSourceSpec(name="CPU_CPERs", controller="BMC", path="/var/lib/amd-bmc-ras")]
+    _, data = collector.collect_data(OobCperCollectorArgs(sources=bmc_only))
+
+    assert data.sources[0].status == "empty"
+    assert data.cper_files == []
+
+
+NIC_SOURCE = CperSourceSpec(
+    name="NIC_CPERs", controller="BMC", path="/var/lib/pldm-cper", fallback_paths=["/var/cper"]
+)
+PERSISTENT_LINK = {"/var/lib/pldm-cper": "/mnt/persist/lib/pldm-cper"}
+
+
+def _collect_nic(monkeypatch, shell):
+    collector = _make_collector(monkeypatch, shell)
+    return collector.collect_data(OobCperCollectorArgs(sources=[NIC_SOURCE]))
+
+
+def test_main_path_is_used_and_fallback_is_not_checked(monkeypatch):
+    """New firmware: NIC CPERs in /var/lib/pldm-cper (a symlink); /var/cper is never looked at."""
+    shell = FakeShell(
+        {
+            "/mnt/persist/lib/pldm-cper/nic-0.cper": b"nic-cper-0",
+            "/mnt/persist/lib/pldm-cper/cper_state.json": b"{}",
+            "/var/cper/old.cper": b"old",
+        },
+        links=PERSISTENT_LINK,
+    )
+    result, data = _collect_nic(monkeypatch, shell)
+
+    source = data.sources[0]
+    assert (source.status, source.path, source.cper_count) == (
+        "collected",
+        "/var/lib/pldm-cper",
+        1,
+    )
+    assert source.paths_tried == ["/var/lib/pldm-cper"]
+    assert [f.remote_path for f in data.cper_files] == ["/var/lib/pldm-cper/nic-0.cper"]
+    assert not any("/var/cper" in command for command, _ in shell.commands)
+    assert not any("fallback path" in e.description for e in result.events)
+
+
+def test_missing_main_path_falls_back_to_older_path(monkeypatch):
+    """Older firmware: no /var/lib/pldm-cper, NIC CPERs still in /var/cper."""
+    shell = FakeShell({"/var/cper/nic/nic0.cper": b"nic-cper"})
+    result, data = _collect_nic(monkeypatch, shell)
+
+    source = data.sources[0]
+    assert (source.status, source.path, source.cper_count) == ("collected", "/var/cper", 1)
+    assert source.paths_tried == ["/var/lib/pldm-cper", "/var/cper"]
+    (cper,) = data.cper_files
+    assert (cper.source, cper.relative_path) == ("NIC_CPERs", "nic/nic0.cper")
+    assert "BMC NIC_CPERs collected from fallback path /var/cper" in [
+        e.description for e in result.events
+    ]
+
+
+def test_main_path_without_cpers_falls_back(monkeypatch):
+    """The main directory exists but holds no CPERs, so the older path is still checked."""
+    shell = FakeShell(
+        {
+            "/mnt/persist/lib/pldm-cper/cper_state.json": b"{}",
+            "/var/cper/nic/nic0.cper": b"nic-cper",
+        },
+        links=PERSISTENT_LINK,
+    )
+    _, data = _collect_nic(monkeypatch, shell)
+
+    source = data.sources[0]
+    assert (source.status, source.path) == ("collected", "/var/cper")
+    assert [f.contents for f in data.cper_files] == [b"nic-cper"]
+
+
+def test_all_paths_missing_reports_main_path(monkeypatch):
+    _, data = _collect_nic(monkeypatch, FakeShell({"/var/lib/amd-bmc-ras/x.cper": b"x"}))
+
+    source = data.sources[0]
+    assert (source.status, source.path) == ("missing", "/var/lib/pldm-cper")
+    assert source.paths_tried == ["/var/lib/pldm-cper", "/var/cper"]
+    assert data.cper_files == []
+
+
+def test_empty_main_path_and_missing_fallback_is_empty(monkeypatch):
+    shell = FakeShell({"/mnt/persist/lib/pldm-cper/cper_state.json": b"{}"}, links=PERSISTENT_LINK)
+    _, data = _collect_nic(monkeypatch, shell)
+
+    source = data.sources[0]
+    assert (source.status, source.path) == ("empty", "/var/lib/pldm-cper")
+    assert source.paths_tried == ["/var/lib/pldm-cper", "/var/cper"]
+
+
+class PldmListingFailsShell(FakeShell):
+    """Listing the main NIC directory fails outright."""
+
+    def run_command(self, command, sudo=False, timeout=30, strip=True):
+        if command.startswith("find") and "pldm-cper" in command:
+            self.commands.append((command, sudo))
+            return CommandArtifact(
+                command=command, stdout="", stderr="find: Permission denied", exit_code=1
+            )
+        return super().run_command(command, sudo=sudo, timeout=timeout, strip=strip)
+
+
+def test_error_on_main_path_is_reported_not_hidden_by_fallback(monkeypatch):
+    shell = PldmListingFailsShell(
+        {
+            "/mnt/persist/lib/pldm-cper/nic-0.cper": b"nic-cper-0",
+            "/var/cper/nic/nic0.cper": b"nic-cper",
+        },
+        links=PERSISTENT_LINK,
+    )
+    _, data = _collect_nic(monkeypatch, shell)
+
+    source = data.sources[0]
+    assert (source.status, source.path) == ("error", "/var/lib/pldm-cper")
+    assert source.paths_tried == ["/var/lib/pldm-cper"]
+    assert data.cper_files == []
+
+
+@pytest.mark.parametrize(
+    "fallback_paths",
+    [["var/cper"], ["/var/lib/pldm-cper/"], ["/var/cper", "/var/cper"]],
+)
+def test_source_spec_rejects_bad_fallback_paths(fallback_paths):
+    with pytest.raises(ValueError):
+        CperSourceSpec(
+            name="NIC_CPERs",
+            controller="BMC",
+            path="/var/lib/pldm-cper",
+            fallback_paths=fallback_paths,
+        )
 
 
 def test_cper_files_only_false_copies_everything(monkeypatch):

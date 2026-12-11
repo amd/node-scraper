@@ -4,7 +4,8 @@
       "hostname": "bmc.example.com",
       "port": 22,
       "username": "admin",
-      "password": "placeholder"
+      "password": "placeholder",
+      "allow_unknown_hosts": true
     },
     "amc_host": "192.168.31.1",
     "amc_username": "admin",

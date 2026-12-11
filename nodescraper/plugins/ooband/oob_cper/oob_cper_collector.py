@@ -81,7 +81,8 @@ class OobCperCollector(InBandDataCollector[OobCperDataModel, OobCperCollectorArg
     SUPPORTED_OS_FAMILY = {OSFamily.LINUX, OSFamily.UNKNOWN}
 
     DOCUMENTATION_COLLECTION_ITEMS: tuple[str, ...] = (
-        "BMC SSH: copy CPER files from /var/lib/amd-bmc-ras (CPU) and /var/cper (NIC).",
+        "BMC SSH: copy CPER files from /var/lib/amd-bmc-ras (CPU) and /var/lib/pldm-cper (NIC), "
+        "falling back to /var/cper for NIC CPERs on older firmware.",
         "AMC SSH tunneled through the BMC: copy CPER files from /var/lib/amd-amc-ras "
         "(PLDM bundle <= 26.11) or /run/initramfs/cper/amd-amc-ras (>= 26.12).",
         "Files are read over one SFTP session per source, with a base64 fallback when SFTP "
@@ -259,12 +260,53 @@ class OobCperCollector(InBandDataCollector[OobCperDataModel, OobCperCollectorArg
         *,
         sudo: bool,
     ) -> CperSourceResult:
-        """Copy one source directory. Never raises; failures are recorded on the result."""
-        ctrl = source.controller
-        result = CperSourceResult(
-            name=source.name, controller=ctrl, path=source.path, status="collected"
+        """Collect one source from its main path, falling back to older paths in order.
+
+        A path that is missing or holds no files to collect moves on to the next path. The
+        first path that yields files, or that fails, decides the result, so a failure is never
+        hidden by a fallback. Never raises; failures are recorded on the result.
+        """
+        tried: list[str] = []
+        first_empty: Optional[CperSourceResult] = None
+        for index, path in enumerate(source.search_paths):
+            tried.append(path)
+            attempt = self._collect_path(shell, source, path, args, data, sudo=sudo)
+            if attempt.status in ("collected", "error"):
+                if index > 0 and attempt.status == "collected":
+                    self._log_event(
+                        category=EventCategory.RUNTIME,
+                        description=(
+                            f"{source.controller} {source.name} collected from fallback path {path}"
+                        ),
+                        data={"source": source.name, "path": path, "paths_tried": list(tried)},
+                        priority=EventPriority.INFO,
+                    )
+                attempt.paths_tried = tried
+                return attempt
+            if attempt.status == "empty" and first_empty is None:
+                first_empty = attempt
+        # No path yielded files: report the first one that exists but was empty, otherwise the
+        # main path as missing.
+        result = first_empty or CperSourceResult(
+            name=source.name, controller=source.controller, path=source.path, status="missing"
         )
-        root = source.path.rstrip("/") or "/"
+        result.paths_tried = tried
+        return result
+
+    def _collect_path(
+        self,
+        shell: InBandConnection,
+        source: CperSourceSpec,
+        path: str,
+        args: OobCperCollectorArgs,
+        data: OobCperDataModel,
+        *,
+        sudo: bool,
+    ) -> CperSourceResult:
+        """Copy one directory for a source. Never raises; failures are recorded on the result."""
+        ctrl = source.controller
+        result = CperSourceResult(name=source.name, controller=ctrl, path=path, status="collected")
+        root = path.rstrip("/") or "/"
 
         exists = self._run(
             shell, ctrl, f"test -d {shell_quote(root)}", sudo=sudo, timeout=args.timeout
@@ -296,8 +338,17 @@ class OobCperCollector(InBandDataCollector[OobCperDataModel, OobCperCollectorArg
             )
             return result
 
+        # The trailing slash makes a symlinked source directory resolve to its target before
+        # find walks it; without it find lists the link itself and finds no files. Some BMC
+        # firmware links its CPER directories to persistent storage. Links inside the directory
+        # are still not followed.
+        listing_root = root if root == "/" else f"{root}/"
         listing = self._run(
-            shell, ctrl, f"find {shell_quote(root)} -type f", sudo=sudo, timeout=args.timeout
+            shell,
+            ctrl,
+            f"find {shell_quote(listing_root)} -type f",
+            sudo=sudo,
+            timeout=args.timeout,
         )
         # A nonzero find exit is always an error, even when it printed some paths: a subtree may
         # have been unreadable or changed during the walk, so the listing can be incomplete.

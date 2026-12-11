@@ -24,7 +24,7 @@
 #
 ###############################################################################
 from nodescraper.connection.redfish import (
-    RedfishSshProxyConnectionManager,
+    AmcRedfishSshProxyConnectionManager,
     RedfishSshProxyConnectionParams,
 )
 from nodescraper.interfaces import DataPlugin
@@ -40,7 +40,7 @@ from .collector_args import AmcRedfishDiagCollectorArgs
 
 class AmcRedfishDiagPlugin(
     DataPlugin[
-        RedfishSshProxyConnectionManager,
+        AmcRedfishSshProxyConnectionManager,
         RedfishSshProxyConnectionParams,
         RedfishOemDiagDataModel,
         AmcRedfishDiagCollectorArgs,
@@ -53,11 +53,12 @@ class AmcRedfishDiagPlugin(
     extracts tarball contents in-memory and scans dmesg and journal files for kernel
     errors, amdgpu faults, APML failures, I2C errors, and FATAL/ASSERT patterns.
 
-    Configure RedfishSshProxyConnectionManager: ssh to the BMC, host/port of the AMC Redfish
-    URL reachable from that BMC. A targets list collects once per BMC.
+    Configure AmcRedfishSshProxyConnectionManager: ssh to the BMC, host/port of the AMC Redfish
+    URL reachable from that BMC. A targets list collects once per BMC. When that block is
+    absent, the RedfishSshProxyConnectionManager block is used.
     """
 
-    CONNECTION_TYPE = RedfishSshProxyConnectionManager
+    CONNECTION_TYPE = AmcRedfishSshProxyConnectionManager
     DATA_MODEL = RedfishOemDiagDataModel
     COLLECTOR = AmcRedfishDiagCollector
     COLLECTOR_ARGS = AmcRedfishDiagCollectorArgs

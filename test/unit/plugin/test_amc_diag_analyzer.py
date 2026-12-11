@@ -214,3 +214,94 @@ def test_corrupt_archive():
         assert any("Failed to open" in e.description for e in result.events)
     finally:
         os.unlink(tmp.name)
+
+
+def test_grouped_events_include_timestamps():
+    dmesg = (
+        "2026-01-01T10:00:00,000000+00:00 BUG: same error\n"
+        "2026-01-01T11:00:00,000000+00:00 BUG: same error\n"
+        "2026-01-01T12:00:00,000000+00:00 BUG: same error\n"
+    )
+    path = _make_tarball({"dmesg.log": dmesg})
+    try:
+        result = _analyze(archive_path=path, group=True)
+        bug_events = [e for e in result.events if "BUG" in e.description]
+        assert len(bug_events) == 1
+        event = bug_events[0]
+        assert event.data["count"] == 3
+        assert event.data["timestamps"] == [
+            "2026-01-01T10:00:00,000000+00:00",
+            "2026-01-01T11:00:00,000000+00:00",
+            "2026-01-01T12:00:00,000000+00:00",
+        ]
+        assert len(event.occurrences) == 3
+    finally:
+        os.unlink(path)
+
+
+def test_ungrouped_events_include_timestamps():
+    dmesg = "2026-01-01T10:00:00,000000+00:00 BUG: test error\n"
+    path = _make_tarball({"dmesg.log": dmesg})
+    try:
+        result = _analyze(archive_path=path, group=False)
+        bug_events = [e for e in result.events if "BUG" in e.description]
+        assert len(bug_events) == 1
+        assert bug_events[0].data["timestamps"] == ["2026-01-01T10:00:00,000000+00:00"]
+    finally:
+        os.unlink(path)
+
+
+def test_no_timestamps_when_lines_lack_timestamps():
+    dmesg = "BUG: no timestamp here\n"
+    path = _make_tarball({"dmesg.log": dmesg})
+    try:
+        result = _analyze(archive_path=path, group=True)
+        bug_events = [e for e in result.events if "BUG" in e.description]
+        assert len(bug_events) == 1
+        assert "timestamps" not in bug_events[0].data
+    finally:
+        os.unlink(path)
+
+
+def test_oversized_group_truncates_oldest_timestamps():
+    lines = [
+        f"2026-01-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d},000000+00:00 BUG: same error\n"
+        for i in range(5000)
+    ]
+    dmesg = "".join(lines)
+    path = _make_tarball({"dmesg.log": dmesg})
+    try:
+        result = _analyze(archive_path=path, group=True)
+        bug_events = [e for e in result.events if "BUG" in e.description]
+        assert len(bug_events) == 1
+        event = bug_events[0]
+        assert event.data["count"] == 5000
+        assert event.data["timestamps_omitted"] == 2500
+        assert len(event.data["timestamps"]) == 2500
+        all_input_ts = sorted(
+            f"2026-01-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d},000000+00:00"
+            for i in range(5000)
+        )
+        assert event.data["timestamps"] == all_input_ts[2500:]
+    finally:
+        os.unlink(path)
+
+
+def test_very_large_group_requires_multiple_reductions():
+    lines = [
+        f"2026-01-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d},000000+00:00 BUG: same error\n"
+        for i in range(10000)
+    ]
+    dmesg = "".join(lines)
+    path = _make_tarball({"dmesg.log": dmesg})
+    try:
+        result = _analyze(archive_path=path, group=True)
+        bug_events = [e for e in result.events if "BUG" in e.description]
+        assert len(bug_events) == 1
+        event = bug_events[0]
+        assert event.data["count"] == 10000
+        assert len(event.data["timestamps"]) < 10000
+        assert event.data["timestamps_omitted"] == 10000 - len(event.data["timestamps"])
+        assert event.data["timestamps_omitted"] > 5000
+    finally:
+        os.unlink(path)

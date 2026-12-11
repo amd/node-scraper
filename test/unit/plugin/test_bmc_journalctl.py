@@ -598,4 +598,78 @@ def test_message_excerpt_truncation(system_info):
     result = _analyze([_entry(long_msg, 3)], system_info)
 
     assert "..." in result.events[0].description
+
+
+def test_grouping_includes_timestamps_list(system_info):
+    t1 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    t2 = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    t3 = datetime(2026, 1, 10, tzinfo=timezone.utc)
+    entries = [
+        _entry("OOM", 3, "kernel", ts=t1),
+        _entry("OOM", 3, "kernel", ts=t2),
+        _entry("OOM", 3, "kernel", ts=t3),
+    ]
+    result = _analyze(entries, system_info, group=True)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 3
+    assert event.data["timestamps"] == [t1.isoformat(), t2.isoformat(), t3.isoformat()]
+    assert event.occurrences == [t1, t2, t3]
+
+
+def test_grouping_timestamps_omits_none_entries(system_info):
+    t1 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    entries = [
+        _entry("OOM", 3, "kernel", ts=t1),
+        _entry("OOM", 3, "kernel", ts=None),
+    ]
+    result = _analyze(entries, system_info, group=True)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 2
+    assert event.data["timestamps"] == [t1.isoformat()]
     assert len(result.events[0].description) < 300
+
+
+def test_oversized_group_truncates_oldest_timestamps(system_info):
+    entries = [
+        _entry(
+            "OOM",
+            3,
+            "kernel",
+            ts=datetime(2026, 1, 1, i // 3600, (i // 60) % 60, i % 60, tzinfo=timezone.utc),
+        )
+        for i in range(5000)
+    ]
+    result = _analyze(entries, system_info, group=True)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 5000
+    assert event.data["timestamps_omitted"] == 2500
+    assert len(event.data["timestamps"]) == 2500
+    all_input_ts = sorted(e.timestamp.isoformat() for e in entries if e.timestamp)
+    newest_half = all_input_ts[len(all_input_ts) // 2 :]
+    assert event.data["timestamps"] == newest_half
+
+
+def test_very_large_group_requires_multiple_reductions(system_info):
+    entries = [
+        _entry(
+            "OOM",
+            3,
+            "kernel",
+            ts=datetime(2026, 1, 1, i // 3600, (i // 60) % 60, i % 60, tzinfo=timezone.utc),
+        )
+        for i in range(10000)
+    ]
+    result = _analyze(entries, system_info, group=True)
+
+    assert len(result.events) == 1
+    event = result.events[0]
+    assert event.data["count"] == 10000
+    assert len(event.data["timestamps"]) < 10000
+    assert event.data["timestamps_omitted"] == 10000 - len(event.data["timestamps"])
+    assert event.data["timestamps_omitted"] > 5000

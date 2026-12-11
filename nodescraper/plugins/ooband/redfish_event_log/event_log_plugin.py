@@ -24,7 +24,7 @@
 #
 ###############################################################################
 from nodescraper.base import OOBandDataPlugin
-from nodescraper.connection.redfish import RedfishSshProxyConnectionManager
+from nodescraper.connection.redfish import AmcRedfishSshProxyConnectionManager
 
 from .analyzer_args import RedfishEventLogAnalyzerArgs
 from .collector_args import RedfishEventLogCollectorArgs
@@ -56,9 +56,9 @@ class AmcRedfishEventLogPlugin(RedfishEventLogPlugin):
     """Collect AMC Redfish EventLog entries through the BMC SSH proxy.
 
     Same collection and analysis as RedfishEventLogPlugin; uses
-    RedfishSshProxyConnectionManager so both plugins can run in the same
+    AmcRedfishSshProxyConnectionManager so both plugins can run in the same
     node-scraper invocation (BMC EventLog on the direct connection, AMC
     EventLog on the proxy).
     """
 
-    CONNECTION_TYPE = RedfishSshProxyConnectionManager  # type: ignore[assignment]
+    CONNECTION_TYPE = AmcRedfishSshProxyConnectionManager  # type: ignore[assignment]

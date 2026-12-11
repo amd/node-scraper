@@ -154,8 +154,8 @@ class DataCollector(Task, abc.ABC, Generic[TConnection, TDataModel, TCollectArg]
         system_info: SystemInfo,
         connection: TConnection,
         logger: Optional[logging.Logger] = None,
-        system_interaction_level: Union[
-            SystemInteractionLevel, str
+        system_interaction_level: Optional[
+            Union[SystemInteractionLevel, str]
         ] = SystemInteractionLevel.INTERACTIVE,
         max_event_priority_level: Union[EventPriority, str] = EventPriority.CRITICAL,
         parent: Optional[str] = None,
@@ -171,8 +171,8 @@ class DataCollector(Task, abc.ABC, Generic[TConnection, TDataModel, TCollectArg]
             system_info (SystemInfo): system info object for target system for data collection
             connection (TConnection): connection object for the data collector
             logger (Optional[logging.Logger], optional): python logger object. Defaults to None.
-            system_interaction_level (SystemInteractionLevel | str): The interaction level which the collector will use
-                determine which commands it can run and how invasive the interactions can be when running those commands.Defaults to SystemInteractionLevel.INTERACTIVE.
+            system_interaction_level (SystemInteractionLevel | str | None): The interaction level which the collector will use
+                determine which commands it can run and how invasive the interactions can be when running those commands. None means SystemInteractionLevel.INTERACTIVE. Defaults to SystemInteractionLevel.INTERACTIVE.
             max_event_priority_level (Union[EventPriority, str], optional): priority limit for events. Defaults to EventPriority.CRITICAL.
             parent (Optional[str], optional): parent task identifier. Defaults to None.
             task_result_hooks (Optional[list[TaskResultHook]], optional): list of task result hooks. Defaults to None.
@@ -189,6 +189,8 @@ class DataCollector(Task, abc.ABC, Generic[TConnection, TDataModel, TCollectArg]
             event_reporter=event_reporter,
             session_id=session_id,
         )
+        if system_interaction_level is None:
+            system_interaction_level = SystemInteractionLevel.INTERACTIVE
         if isinstance(system_interaction_level, str):
             system_interaction_level = getattr(SystemInteractionLevel, system_interaction_level)
 

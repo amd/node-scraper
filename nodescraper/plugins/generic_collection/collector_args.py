@@ -27,7 +27,29 @@ from typing import Optional
 
 from pydantic import Field, field_validator, model_validator
 
+from nodescraper.enums import SystemInteractionLevel
 from nodescraper.models import CollectorArgs
+
+_INTERACTION_LEVEL_NAMES = ", ".join(level.name for level in SystemInteractionLevel)
+
+
+def _parse_interaction_level(value: object) -> object:
+    """Convert an interaction level name into its SystemInteractionLevel member.
+
+    Args:
+        value: Raw field value, either a level name or an already valid level.
+
+    Returns:
+        The matching SystemInteractionLevel for a name, otherwise the value unchanged.
+    """
+    if isinstance(value, str):
+        try:
+            return SystemInteractionLevel[value.strip().upper()]
+        except KeyError:
+            raise ValueError(
+                f"Unknown interaction level {value!r}; expected one of: {_INTERACTION_LEVEL_NAMES}"
+            ) from None
+    return value
 
 
 class CommandSpec(CollectorArgs):
@@ -60,6 +82,19 @@ class CommandSpec(CollectorArgs):
             "for that command)."
         ),
     )
+    required_interaction_level: Optional[SystemInteractionLevel] = Field(
+        default=None,
+        description=(
+            "Interaction level this command needs, given as a SystemInteractionLevel name. "
+            "When omitted, uses collection_args.required_interaction_level. The command is "
+            "skipped when the run's system interaction level is lower."
+        ),
+    )
+
+    @field_validator("required_interaction_level", mode="before")
+    @classmethod
+    def _parse_required_interaction_level(cls, value: object) -> object:
+        return _parse_interaction_level(value)
 
     @field_validator("name", "command", mode="before")
     @classmethod
@@ -112,6 +147,20 @@ class GenericCollectionCollectorArgs(CollectorArgs):
             "large/binary streams; see class docstring)."
         ),
     )
+    required_interaction_level: SystemInteractionLevel = Field(
+        default=SystemInteractionLevel.INTERACTIVE,
+        description=(
+            "Default interaction level, given as a SystemInteractionLevel name, for commands "
+            "that do not set one. INTERACTIVE is the conservative default because a shell "
+            "command can change state. Set PASSIVE on commands that only read. Commands above "
+            "the run's system interaction level are skipped."
+        ),
+    )
+
+    @field_validator("required_interaction_level", mode="before")
+    @classmethod
+    def _parse_required_interaction_level(cls, value: object) -> object:
+        return _parse_interaction_level(value)
 
     @field_validator("commands", mode="before")
     @classmethod
@@ -127,10 +176,10 @@ class GenericCollectionCollectorArgs(CollectorArgs):
     def _validate_unique_command_names(self) -> "GenericCollectionCollectorArgs":
         seen: set[str] = set()
         duplicates: set[str] = set()
-        for cmd in self.commands:
-            if cmd.name in seen:
-                duplicates.add(cmd.name)
-            seen.add(cmd.name)
+        for command_specification in self.commands:
+            if command_specification.name in seen:
+                duplicates.add(command_specification.name)
+            seen.add(command_specification.name)
         if duplicates:
             raise ValueError(f"Duplicate command name(s): {sorted(duplicates)}")
         return self

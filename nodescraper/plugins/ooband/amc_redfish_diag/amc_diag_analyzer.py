@@ -29,8 +29,9 @@ from __future__ import annotations
 import os
 import re
 import tarfile
-from typing import Optional
+from typing import Optional, Union
 
+from nodescraper.base.regexanalyzer import RegexAnalyzer
 from nodescraper.enums import EventCategory, EventPriority, ExecutionStatus
 from nodescraper.interfaces import DataAnalyzer
 from nodescraper.models import TaskResult
@@ -218,6 +219,19 @@ class AmcDiagAnalyzer(DataAnalyzer[RedfishOemDiagDataModel, AmcDiagAnalyzerArgs]
         finally:
             f.close()
 
+    @staticmethod
+    def _extract_timestamp(content: str, match_start: int) -> Optional[str]:
+        line_start = content.rfind("\n", 0, match_start) + 1
+        line_end = content.find("\n", match_start)
+        if line_end == -1:
+            line_end = len(content)
+        line = content[line_start:line_end]
+        ts_match = RegexAnalyzer.TIMESTAMP_PATTERN.search(line) or re.search(
+            r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:\d{2}))",
+            line,
+        )
+        return ts_match.group(1) if ts_match else None
+
     def _scan_content(
         self,
         content: str,
@@ -225,28 +239,38 @@ class AmcDiagAnalyzer(DataAnalyzer[RedfishOemDiagDataModel, AmcDiagAnalyzerArgs]
         patterns: list[tuple[re.Pattern, str, EventPriority]],
         group: bool,
     ) -> None:
-        hits: dict[str, tuple[str, EventPriority, int]] = {}
+        hits: dict[str, tuple[str, EventPriority, int, list[str]]] = {}
         for pattern, label, priority in patterns:
             for match in pattern.finditer(content):
                 message = match.group("message").strip()
                 if not message:
                     continue
+                timestamp = self._extract_timestamp(content, match.start())
                 key = f"{label}:{message}" if group else f"{label}:{match.start()}"
                 if key in hits:
-                    desc, pri, count = hits[key]
-                    hits[key] = (desc, max(pri, priority), count + 1)
+                    desc, pri, count, timestamps = hits[key]
+                    if timestamp:
+                        timestamps.append(timestamp)
+                    hits[key] = (desc, max(pri, priority), count + 1, timestamps)
                 else:
                     excerpt = message[:MAX_EXCERPT_LEN]
                     if len(message) > MAX_EXCERPT_LEN:
                         excerpt += "..."
-                    hits[key] = (f"{label}: {excerpt}", priority, 1)
+                    timestamps = [timestamp] if timestamp else []
+                    hits[key] = (f"{label}: {excerpt}", priority, 1, timestamps)
 
-        for _key, (description, priority, count) in hits.items():
+        for _key, (description, priority, count, timestamps) in hits.items():
             if group and count > 1:
                 description = f"{description} (x{count})"
+            data: dict[str, Union[str, int, list[str]]] = {
+                "source": source_file,
+                "count": count,
+            }
+            if timestamps:
+                data["timestamps"] = timestamps
             self._log_event(
                 category=EventCategory.FW,
                 description=description,
                 priority=priority,
-                data={"source": source_file, "count": count},
+                data=data,
             )

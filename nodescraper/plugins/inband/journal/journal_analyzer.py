@@ -38,6 +38,7 @@ class JournalEvent(TypedDict):
     count: int
     first_occurrence: datetime
     last_occurrence: datetime
+    timestamps: list[str]
 
 
 class JournalPriority:
@@ -152,17 +153,19 @@ class JournalAnalyzer(DataAnalyzer[JournalData, JournalAnalyzerArgs]):
                     entry_key = (entry.MESSAGE, entry.PRIORITY)
                     missing_timestamp = datetime.fromtimestamp(0, tz=timezone.utc)
                     if journal_event_map.get(entry_key) is None:
+                        ts = (
+                            entry.REALTIME_TIMESTAMP
+                            if entry.REALTIME_TIMESTAMP
+                            else missing_timestamp
+                        )
                         journal_event_map[entry_key] = {
                             "count": 1,
-                            "first_occurrence": (
-                                entry.REALTIME_TIMESTAMP
+                            "first_occurrence": ts,
+                            "last_occurrence": ts,
+                            "timestamps": (
+                                [entry.REALTIME_TIMESTAMP.isoformat()]
                                 if entry.REALTIME_TIMESTAMP
-                                else missing_timestamp
-                            ),
-                            "last_occurrence": (
-                                entry.REALTIME_TIMESTAMP
-                                if entry.REALTIME_TIMESTAMP
-                                else missing_timestamp
+                                else []
                             ),
                         }
                     else:
@@ -171,6 +174,9 @@ class JournalAnalyzer(DataAnalyzer[JournalData, JournalAnalyzerArgs]):
                             journal_event_map[entry_key][
                                 "last_occurrence"
                             ] = entry.REALTIME_TIMESTAMP
+                            journal_event_map[entry_key]["timestamps"].append(
+                                entry.REALTIME_TIMESTAMP.isoformat()
+                            )
 
         # log all events that were grouped
         if group:
@@ -185,6 +191,7 @@ class JournalAnalyzer(DataAnalyzer[JournalData, JournalAnalyzerArgs]):
                         "count": event_data["count"],
                         "first_occurrence": event_data["first_occurrence"],
                         "last_occurrence": event_data["last_occurrence"],
+                        "timestamps": event_data["timestamps"],
                     },
                     console_log=False,
                 )

@@ -35,11 +35,18 @@ from nodescraper.models import SystemInfo, TaskResult
 
 from ..inband.inband import InBandConnection
 from ..inband.inbandremote import RemoteShell, SSHConnectionError
+from ..inband.sshparams import SSHConnectionParams
 from ..redfish.redfish_params import RedfishConnectionParams, redfish_params_to_ssh
 
 
-class OobSshConnectionManager(ConnectionManager[InBandConnection, RedfishConnectionParams]):
-    """SSH to the BMC using the same host and credentials as Redfish (OOB shell)."""
+class OobSshConnectionManager(
+    ConnectionManager[InBandConnection, Union[RedfishConnectionParams, SSHConnectionParams]]
+):
+    """SSH to the BMC (OOB shell).
+
+    connection_args is either the Redfish parameters, whose host and credentials are reused
+    for SSH on port 22, or SSH parameters for the BMC, which are used as given.
+    """
 
     CONNECTION_ARGS_MODEL: ClassVar[type[RedfishConnectionParams]] = RedfishConnectionParams
 
@@ -50,9 +57,11 @@ class OobSshConnectionManager(ConnectionManager[InBandConnection, RedfishConnect
         max_event_priority_level: Union[EventPriority, str] = EventPriority.CRITICAL,
         parent: Optional[str] = None,
         task_result_hooks: Optional[list[TaskResultHook]] = None,
-        connection_args: Optional[RedfishConnectionParams] = None,
+        connection_args: Optional[Union[RedfishConnectionParams, SSHConnectionParams, dict]] = None,
         **kwargs,
     ):
+        if isinstance(connection_args, dict) and "hostname" in connection_args:
+            connection_args = SSHConnectionParams.model_validate(connection_args)
         super().__init__(
             system_info,
             logger,
@@ -72,55 +81,13 @@ class OobSshConnectionManager(ConnectionManager[InBandConnection, RedfishConnect
                 {"connection_args": None},
             )
 
-        raw = self.connection_args
-        if isinstance(raw, dict):
-            try:
-                params = RedfishConnectionParams.model_validate(raw)
-            except ValueError as exception:
-                return self._fail_connect(
-                    EventCategory.RUNTIME,
-                    "Cannot connect to the BMC over SSH: the connection details are not valid.",
-                    f"Invalid Redfish connection parameters for OOB SSH: {exception}",
-                    {"exception": str(exception)},
-                )
-        elif isinstance(raw, RedfishConnectionParams):
-            params = raw
+        connection_args = self.connection_args
+        if isinstance(connection_args, SSHConnectionParams):
+            ssh_params: Optional[SSHConnectionParams] = connection_args
         else:
-            return self._fail_connect(
-                EventCategory.RUNTIME,
-                "Cannot connect to the BMC over SSH: the connection details are not valid.",
-                "Redfish connection_args must be dict or RedfishConnectionParams "
-                f"(got {type(raw).__name__})",
-                {"connection_args_type": type(raw).__name__},
-            )
-
-        if params.is_multi_target and params.host is None:
-            message = (
-                "OOB SSH plugins use a single BMC host. "
-                "A targets list applies only to Redfish plugins."
-            )
-            self._log_event(
-                category=EventCategory.RUNTIME,
-                description=message,
-                priority=EventPriority.WARNING,
-                console_log=True,
-            )
-            self.result.status = ExecutionStatus.NOT_RAN
-            self.result.message = message
+            ssh_params = self._build_ssh_params_from_redfish_args(connection_args)
+        if ssh_params is None:
             return self.result
-
-        try:
-            ssh_params = redfish_params_to_ssh(params)
-        except ValueError as exception:
-            return self._fail_connect(
-                EventCategory.RUNTIME,
-                "Cannot connect to the BMC over SSH: the connection details are not valid.",
-                f"Could not build OOB SSH parameters from the Redfish parameters: {exception}",
-                {
-                    "host": str(params.host),
-                    "exception": str(exception),
-                },
-            )
 
         hostname = ssh_params.hostname
         self.logger.info("Initializing OOB SSH to BMC host %s", hostname)
@@ -143,6 +110,70 @@ class OobSshConnectionManager(ConnectionManager[InBandConnection, RedfishConnect
 
         self.connection = shell
         return self.result
+
+    def _build_ssh_params_from_redfish_args(
+        self, redfish_args: object
+    ) -> Optional[SSHConnectionParams]:
+        """Build BMC SSH parameters from Redfish connection parameters.
+
+        Args:
+            redfish_args: Redfish connection parameters as a model or a dict.
+
+        Returns:
+            Optional[SSHConnectionParams]: The SSH parameters, or None when they cannot be
+            built. The reason is then already recorded on self.result.
+        """
+        if isinstance(redfish_args, dict):
+            try:
+                params = RedfishConnectionParams.model_validate(redfish_args)
+            except ValueError as exception:
+                self._fail_connect(
+                    EventCategory.RUNTIME,
+                    "Cannot connect to the BMC over SSH: the connection details are not valid.",
+                    f"Invalid Redfish connection parameters for OOB SSH: {exception}",
+                    {"exception": str(exception)},
+                )
+                return None
+        elif isinstance(redfish_args, RedfishConnectionParams):
+            params = redfish_args
+        else:
+            self._fail_connect(
+                EventCategory.RUNTIME,
+                "Cannot connect to the BMC over SSH: the connection details are not valid.",
+                "Redfish connection_args must be dict or RedfishConnectionParams "
+                f"(got {type(redfish_args).__name__})",
+                {"connection_args_type": type(redfish_args).__name__},
+            )
+            return None
+
+        if params.is_multi_target and params.host is None:
+            message = (
+                "OOB SSH plugins use a single BMC host. "
+                "A targets list applies only to Redfish plugins."
+            )
+            self._log_event(
+                category=EventCategory.RUNTIME,
+                description=message,
+                priority=EventPriority.WARNING,
+                console_log=True,
+            )
+            self.result.status = ExecutionStatus.NOT_RAN
+            self.result.message = message
+            return None
+
+        try:
+            return redfish_params_to_ssh(params)
+        except ValueError as exception:
+            self._fail_connect(
+                EventCategory.RUNTIME,
+                "Cannot connect to the BMC over SSH: the connection details are not valid.",
+                f"Could not build OOB SSH parameters from the Redfish parameters: {exception}",
+                {
+                    "host": str(params.host),
+                    "exception": str(exception),
+                },
+            )
+            return None
 
     def disconnect(self) -> None:
         conn = self.connection

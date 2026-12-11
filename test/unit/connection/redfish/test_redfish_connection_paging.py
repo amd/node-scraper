@@ -92,6 +92,7 @@ def test_run_get_paged_merges_members_and_strips_next_link(rf_conn: RedfishConne
     assert out.data is not None
     assert out.data[RF_MEMBERS] == [{"@odata.id": "/1"}, {"@odata.id": "/2"}]
     assert out.data[RF_MEMBERS_COUNT] == 2
+    assert out.advertised_count == 99
     assert RF_MEMBERS_NEXT_LINK not in out.data
 
 

@@ -26,7 +26,7 @@ from nodescraper.plugins.inband.kernel.analyzer_args import KernelAnalyzerArgs
 from nodescraper.plugins.inband.os.os_plugin import OsPlugin
 from nodescraper.plugins.inband.os.analyzer_args import OsAnalyzerArgs
 from nodescraper.models.systeminfo import SystemInfo, OSFamily
-from nodescraper.enums import EventPriority, SystemLocation
+from nodescraper.enums import EventPriority
 from nodescraper.resultcollators.tablesummary import TableSummary
 from nodescraper.connection.inband.inbandmanager import InBandConnectionManager
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
@@ -82,8 +82,7 @@ def main():
     table_summary = TableSummary()
     table_summary.collate_results(all_res, None)
 
-    #remote connection
-    system_info.location=SystemLocation.REMOTE
+    #remote connection: passing SSH connection args selects remote execution
     ssh_params = SSHConnectionParams(hostname="my_system",
                                     port=22,
                                     username="my_username",
@@ -93,7 +92,6 @@ def main():
     os_plugin.run(analysis_args=OsAnalyzerArgs(exp_os="DEF"))
 
     #run multiple plugins through a queue
-    system_info.location=SystemLocation.LOCAL
     config_dict = {
       "global_args": {
           "collection" : 1,
