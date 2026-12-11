@@ -44,6 +44,8 @@ def apply_host_cli_args_to_parsed_args(
         return
     for attr in (
         "sys_name",
+        # Deprecated: still copied so embedding hosts keep working. The CLI logs a
+        # deprecation warning for it via warn_if_sys_location_used.
         "sys_location",
         "sys_sku",
         "sys_platform",

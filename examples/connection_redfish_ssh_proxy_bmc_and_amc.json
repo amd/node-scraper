@@ -1,0 +1,28 @@
+{
+  "RedfishSshProxyConnectionManager": {
+    "host": "localhost",
+    "port": 443,
+    "use_https": true,
+    "timeout_seconds": 60,
+    "api_root": "redfish/v1",
+    "ssh": {
+      "hostname": "bmc.example.com",
+      "port": 22,
+      "username": "admin",
+      "password": "placeholder"
+    }
+  },
+  "AmcRedfishSshProxyConnectionManager": {
+    "host": "192.0.2.20",
+    "port": 80,
+    "use_https": false,
+    "timeout_seconds": 60,
+    "api_root": "redfish/v1",
+    "ssh": {
+      "hostname": "bmc.example.com",
+      "port": 22,
+      "username": "admin",
+      "password": "placeholder"
+    }
+  }
+}

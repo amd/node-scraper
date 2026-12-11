@@ -27,6 +27,8 @@ from pydantic import Field, field_validator
 
 from nodescraper.models import CollectorArgs
 
+from .known_defect import KnownDefect
+
 
 class RedfishEndpointCollectorArgs(CollectorArgs):
     """Collection args: uris to GET (or discover from tree), optional concurrency and tree discovery."""
@@ -84,6 +86,15 @@ class RedfishEndpointCollectorArgs(CollectorArgs):
         ge=1,
         le=10_000,  # Some arbitrary value - may need to be revisited
         description="When follow_next_link is True: safety cap on the number of pages to follow per URI (default 200).",
+    )
+
+    known_defects: list[KnownDefect] = Field(
+        default_factory=list,
+        description=(
+            "HTTP statuses that stay a warning instead of a collection failure. "
+            "Each entry needs uri and http_status. "
+            "A requested URI that returns HTTP 500 is always logged as a warning event."
+        ),
     )
 
     clear_log_uris: list[str] = Field(

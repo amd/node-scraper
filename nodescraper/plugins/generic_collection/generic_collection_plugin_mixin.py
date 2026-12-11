@@ -23,7 +23,7 @@
 # SOFTWARE.
 #
 ###############################################################################
-"""Shared plugin wiring for in-band and OOB generic command collection plugins."""
+"""Shared plugin wiring for in-band and BMC/AMC generic command collection plugins."""
 
 from typing import Optional, Type
 

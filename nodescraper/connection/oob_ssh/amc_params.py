@@ -28,7 +28,6 @@ from __future__ import annotations
 from typing import Optional, Union
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     SecretStr,
@@ -38,6 +37,7 @@ from pydantic import (
 from pydantic.networks import IPvAnyAddress
 
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
+from nodescraper.models.connectionparams import ConnectionParams
 
 from .bmc_relay import DEFAULT_EXEC_RELAY_CMD, ChannelMode, validate_exec_relay_cmd
 
@@ -46,7 +46,7 @@ DEFAULT_AMC_HOST = "192.168.31.1"
 DEFAULT_AMC_PORT = 22
 
 
-class AmcInBandConnectionParams(BaseModel):
+class AmcInBandConnectionParams(ConnectionParams):
     """Parameters for a double-hop in-band shell: local -> BMC (SSH) -> AMC (SSH).
 
     The first hop (``bmc_ssh``) is a normal SSH connection to the BMC. The BMC then provides a

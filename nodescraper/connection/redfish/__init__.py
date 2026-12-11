@@ -26,8 +26,12 @@
 from .redfish_clear_log import (
     ClearLogEndpoint,
     ClearLogResult,
+    DiscoveredLogService,
+    LogServiceDiscovery,
     clear_redfish_logs,
     discover_clear_log_endpoints,
+    discover_log_services,
+    discover_log_services_with_status,
 )
 from .redfish_connection import (
     AUTH_STATUS_CODES,
@@ -67,15 +71,22 @@ from .redfish_params import (
 )
 from .redfish_path import RedfishPath
 from .ssh_proxy_connection import SshProxyRedfishConnection
-from .ssh_proxy_manager import RedfishSshProxyConnectionManager
+from .ssh_proxy_manager import (
+    AmcRedfishSshProxyConnectionManager,
+    RedfishSshProxyConnectionManager,
+)
 from .ssh_proxy_params import RedfishSshProxyConnectionParams
 from .ssh_relay_tunnel import SshRelayAdapter, SshRelayTunnel, SshRelayTunnelError
 
 __all__ = [
     "ClearLogEndpoint",
     "ClearLogResult",
+    "DiscoveredLogService",
+    "LogServiceDiscovery",
     "clear_redfish_logs",
     "discover_clear_log_endpoints",
+    "discover_log_services",
+    "discover_log_services_with_status",
     "AUTH_STATUS_CODES",
     "RedfishConnection",
     "RedfishConnectionError",
@@ -84,6 +95,7 @@ __all__ = [
     "MultiTargetRedfishConnection",
     "RedfishConnectionManager",
     "collected_multi_target_data",
+    "AmcRedfishSshProxyConnectionManager",
     "RedfishSshProxyConnectionManager",
     "RedfishSshProxyConnectionParams",
     "SshRelayAdapter",

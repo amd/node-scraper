@@ -23,9 +23,12 @@
 # SOFTWARE.
 #
 ###############################################################################
+import logging
+from unittest.mock import MagicMock
+
 import pytest
 
-from nodescraper.enums import ExecutionStatus
+from nodescraper.enums import EventPriority, ExecutionStatus
 from nodescraper.plugins.ooband.redfish_endpoint import (
     RedfishEndpointAnalyzer,
     RedfishEndpointAnalyzerArgs,
@@ -35,6 +38,7 @@ from nodescraper.plugins.ooband.redfish_endpoint.endpoint_analyzer import (
     _check_constraint,
     _get_by_path,
 )
+from nodescraper.plugins.ooband.redfish_endpoint.known_defect import KnownDefect
 
 
 @pytest.fixture
@@ -267,3 +271,92 @@ def test_redfish_endpoint_analyzer_wildcard_applies_to_all_bodies(redfish_endpoi
     result = redfish_endpoint_analyzer.analyze_data(data, args=args)
     assert result.status == ExecutionStatus.OK
     assert result.message == "All Redfish endpoint checks passed"
+
+
+def test_known_null_reading_is_warning(redfish_endpoint_analyzer):
+    uri = "/redfish/v1/Systems/1/Memory/1"
+    path = "MemoryMetrics/CorrectableECCErrorCount"
+    redfish_endpoint_analyzer.logger = MagicMock()
+    data = RedfishEndpointDataModel(
+        responses={uri: {"MemoryMetrics": {"CorrectableECCErrorCount": None}}}
+    )
+    args = RedfishEndpointAnalyzerArgs(
+        checks={uri: {path: {"min": 0}}},
+        known_defects=[KnownDefect(uri=uri, path=path, value=None)],
+    )
+    result = redfish_endpoint_analyzer.analyze_data(data, args=args)
+    assert result.status == ExecutionStatus.WARNING
+    event = next(item for item in result.events if item.data.get("known_defect") == "null")
+    assert event.priority == EventPriority.WARNING
+    assert path in event.description
+    assert uri in event.description
+    levels = [call.args[0] for call in redfish_endpoint_analyzer.logger.log.call_args_list]
+    assert logging.WARNING in levels
+
+
+def test_known_missing_reading_is_warning(redfish_endpoint_analyzer):
+    uri = "/redfish/v1/Chassis/1/Sensors/Temperature"
+    path = "Thresholds/UpperCritical"
+    data = RedfishEndpointDataModel(responses={uri: {"Thresholds": {"UpperCaution": 70}}})
+    args = RedfishEndpointAnalyzerArgs(
+        checks={uri: {path: {"exists": True}}},
+        known_defects=[KnownDefect(uri=uri, path=path, missing=True)],
+    )
+    result = redfish_endpoint_analyzer.analyze_data(data, args=args)
+    assert result.status == ExecutionStatus.WARNING
+    assert any(item.data.get("known_defect") == "missing" for item in result.events)
+
+
+def test_unlisted_null_reading_is_still_an_error(redfish_endpoint_analyzer):
+    uri = "/redfish/v1/Systems/1/Memory/1"
+    path = "MemoryMetrics/CorrectableECCErrorCount"
+    data = RedfishEndpointDataModel(
+        responses={uri: {"MemoryMetrics": {"CorrectableECCErrorCount": None}}}
+    )
+    args = RedfishEndpointAnalyzerArgs(checks={uri: {path: {"min": 0}}})
+    result = redfish_endpoint_analyzer.analyze_data(data, args=args)
+    assert result.status == ExecutionStatus.ERROR
+
+
+def test_known_null_does_not_hide_a_real_value(redfish_endpoint_analyzer):
+    uri = "/redfish/v1/Systems/1/Memory/1"
+    path = "MemoryMetrics/CorrectableECCErrorCount"
+    data = RedfishEndpointDataModel(
+        responses={uri: {"MemoryMetrics": {"CorrectableECCErrorCount": 4}}}
+    )
+    args = RedfishEndpointAnalyzerArgs(
+        checks={uri: {path: {"max": 0}}},
+        known_defects=[KnownDefect(uri=uri, path=path, value=None)],
+    )
+    result = redfish_endpoint_analyzer.analyze_data(data, args=args)
+    assert result.status == ExecutionStatus.ERROR
+
+
+def test_known_http_500_missing_uri_is_warning(redfish_endpoint_analyzer):
+    uri = "/redfish/v1/Systems/1/LogServices/Log1"
+    data = RedfishEndpointDataModel(responses={}, http_statuses={uri: 500})
+    args = RedfishEndpointAnalyzerArgs(
+        checks={uri: {"Status/Health": "OK"}},
+        known_defects=[KnownDefect(uri=uri, http_status=500)],
+    )
+    result = redfish_endpoint_analyzer.analyze_data(data, args=args)
+    assert result.status == ExecutionStatus.WARNING
+    assert len(result.events) == 1
+    assert result.events[0].data["http_status"] == 500
+    assert result.events[0].data["known_defect"] is True
+
+
+def test_http_defect_without_recorded_status_stays_an_error(redfish_endpoint_analyzer):
+    """A configured HTTP 500 does not hide a URI that has no recorded status."""
+    uri = "/redfish/v1/Systems/1/LogServices/Log1"
+    data = RedfishEndpointDataModel(responses={}, http_statuses={})
+    args = RedfishEndpointAnalyzerArgs(
+        checks={uri: {"Status/Health": "OK"}},
+        known_defects=[KnownDefect(uri=uri, http_status=500)],
+    )
+    result = redfish_endpoint_analyzer.analyze_data(data, args=args)
+    assert result.status == ExecutionStatus.ERROR
+
+    mismatched = RedfishEndpointDataModel(responses={}, http_statuses={uri: 404})
+    mismatched_result = redfish_endpoint_analyzer.analyze_data(mismatched, args=args)
+    assert mismatched_result.status == ExecutionStatus.ERROR

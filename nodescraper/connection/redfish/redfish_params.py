@@ -27,18 +27,19 @@ from __future__ import annotations
 
 from typing import Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import ConfigDict, Field, SecretStr, model_validator
 
 # RedfishTargetParams is an alias kept for callers that import it by name.
 # Internally, both the top-level config and per-target entries use the same model.
 from pydantic.networks import IPvAnyAddress
 
 from nodescraper.connection.inband.sshparams import SSHConnectionParams
+from nodescraper.models.connectionparams import ConnectionParams
 
 from .redfish_connection import DEFAULT_REDFISH_API_ROOT
 
 
-class RedfishConnectionParams(BaseModel):
+class RedfishConnectionParams(ConnectionParams):
     """Connection parameters for a Redfish (BMC) API endpoint.
 
     Single-target mode: supply ``host`` (and optionally ``username``, ``password``, etc.).

@@ -833,6 +833,84 @@ def test_check_expected_xgmi_link_speed_missing_bit_rate(mock_analyzer):
     assert "XGMI link speed not available" in analyzer.result.events[0].description
 
 
+def _build_xgmi_metric(gpu: int, bit_rate: Optional[float], max_bandwidth: Optional[float]):
+    return XgmiMetrics(
+        gpu=gpu,
+        bdf=f"0000:0{gpu + 1}:00.0",
+        link_metrics=XgmiLinkMetrics(
+            bit_rate=None if bit_rate is None else ValueUnit(value=bit_rate, unit="Gb/s"),
+            max_bandwidth=(
+                None if max_bandwidth is None else ValueUnit(value=max_bandwidth, unit="Gb/s")
+            ),
+            link_type="XGMI",
+            links=[],
+        ),
+    )
+
+
+def test_check_xgmi_link_speed_no_expected_consistent_link_metrics(mock_analyzer):
+    """Without an expected speed, matching link_metrics on every GPU log no events."""
+    analyzer = mock_analyzer
+    xgmi_data = [_build_xgmi_metric(gpu, 64, 1024) for gpu in range(4)]
+
+    analyzer.check_expected_xgmi_link_speed(xgmi_data, expected_xgmi_speed=None)
+
+    assert analyzer.result.events == []
+
+
+def test_check_xgmi_link_speed_no_expected_bit_rate_mismatch(mock_analyzer):
+    """Without an expected speed, a GPU whose bit_rate differs from the others is an ERROR."""
+    analyzer = mock_analyzer
+    xgmi_data = [_build_xgmi_metric(0, 64, 1024), _build_xgmi_metric(1, 32, 1024)]
+
+    analyzer.check_expected_xgmi_link_speed(xgmi_data, expected_xgmi_speed=[])
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.ERROR
+    assert "XGMI link speed differs across GPUs" in event.description
+    assert event.data["per_gpu"] == {"0": "64 Gb/s", "1": "32 Gb/s"}
+
+
+def test_check_xgmi_link_speed_no_expected_max_bandwidth_mismatch(mock_analyzer):
+    """Without an expected speed, differing max_bandwidth across GPUs is an ERROR."""
+    analyzer = mock_analyzer
+    xgmi_data = [_build_xgmi_metric(0, 64, 1024), _build_xgmi_metric(1, 64, 512)]
+
+    analyzer.check_expected_xgmi_link_speed(xgmi_data, expected_xgmi_speed=None)
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.ERROR
+    assert "XGMI max bandwidth differs across GPUs" in event.description
+
+
+def test_check_xgmi_link_speed_no_expected_bit_rate_missing_on_one_gpu(mock_analyzer):
+    """Without an expected speed, a GPU missing bit_rate while others report it is an ERROR."""
+    analyzer = mock_analyzer
+    xgmi_data = [_build_xgmi_metric(0, 64, None), _build_xgmi_metric(1, None, None)]
+
+    analyzer.check_expected_xgmi_link_speed(xgmi_data, expected_xgmi_speed=None)
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.ERROR
+    assert "not reported for GPU(s) [1]" in event.description
+
+
+def test_check_xgmi_link_speed_no_expected_no_bit_rate(mock_analyzer):
+    """Without an expected speed or any reported bit_rate, the check is skipped with INFO."""
+    analyzer = mock_analyzer
+    xgmi_data = [_build_xgmi_metric(0, None, None), _build_xgmi_metric(1, None, None)]
+
+    analyzer.check_expected_xgmi_link_speed(xgmi_data, expected_xgmi_speed=None)
+
+    assert len(analyzer.result.events) == 1
+    event = analyzer.result.events[0]
+    assert event.priority == EventPriority.INFO
+    assert "skipping XGMI link speed analysis" in event.description
+
+
 def test_check_xgmi_or_peer_links_status_accepts_up_and_self_links(mock_analyzer):
     """Healthy links generate an informational event and self-links are ignored."""
     analyzer = mock_analyzer

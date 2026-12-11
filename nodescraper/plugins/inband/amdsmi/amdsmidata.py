@@ -126,7 +126,8 @@ class AmdSmiBaseModel(BaseModel):
         str_min_length=1,
         str_strip_whitespace=True,
         populate_by_name=True,
-        extra="forbid",  # Forbid extra fields not defined in the model
+        # Keep fields a newer amd-smi adds instead of failing the whole entry
+        extra="allow",
     )
 
     def __init__(self, **data):
@@ -381,6 +382,8 @@ class StaticBus(AmdSmiBaseModel):
     max_pcie_speed: Optional[ValueUnit] = None
     pcie_interface_version: str = "unknown"
     slot_type: str = "unknown"
+    pcie_levels: Optional[Union[dict[str, Any], list[Any], str]] = None
+    na_validator = field_validator("pcie_levels", mode="before")(na_to_none)
 
 
 class StaticVbios(BaseModel):
@@ -576,12 +579,17 @@ class StaticVram(AmdSmiBaseModel):
 
 class StaticCacheInfoItem(AmdSmiBaseModel):
     cache: ValueUnit
+    cache_acronym: Optional[str] = None
     cache_properties: list[str]
     cache_size: Optional[ValueUnit]
     cache_level: ValueUnit
     max_num_cu_shared: ValueUnit
     num_cache_instance: ValueUnit
-    na_validator = field_validator("cache_size", mode="before")(na_to_none)
+    total_cache_size: Optional[ValueUnit] = None
+    na_validator = field_validator("cache_size", "cache_acronym", mode="before")(na_to_none)
+    _total_cache_size_value_unit = field_validator("total_cache_size", mode="before")(
+        coerce_value_unit_input
+    )
 
 
 _STATIC_CLOCK_FREQ_LEVEL_VALIDATOR_FIELDS = tuple(f"Level_{i}" for i in range(16))
@@ -592,7 +600,7 @@ class StaticFrequencyLevels(AmdSmiBaseModel):
 
     model_config = ConfigDict(
         populate_by_name=True,
-        extra="forbid",
+        extra="allow",
     )
 
     Level_0: ValueUnit = Field(..., alias="Level 0")

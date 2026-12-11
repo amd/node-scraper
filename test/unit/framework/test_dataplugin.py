@@ -383,6 +383,21 @@ class TestDataPluginCore:
         assert result.status == ExecutionStatus.OK
         mock_disconnect.assert_called_once()
 
+    def test_collect_reports_an_invalid_interaction_level_and_still_closes_the_connection(
+        self, plugin_with_conn
+    ):
+        with patch.object(BaseDataCollector, "collect_data") as mock_collect:
+            with patch.object(MockConnectionManager, "disconnect") as mock_disconnect:
+                result = plugin_with_conn.collect(
+                    system_interaction_level="NOT_A_LEVEL", preserve_connection=False
+                )
+
+        assert result.status == ExecutionStatus.EXECUTION_FAILURE
+        assert "NOT_A_LEVEL" in result.message
+        assert "PASSIVE" in result.message
+        mock_collect.assert_not_called()
+        mock_disconnect.assert_called_once()
+
     def test_run_forwards_preserve_connection_to_collect(self, plugin_with_conn):
         with patch.object(MockConnectionManager, "disconnect") as mock_disconnect:
             plugin_with_conn.run(analysis=False, preserve_connection=False)

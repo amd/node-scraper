@@ -23,7 +23,7 @@
 # SOFTWARE.
 #
 ###############################################################################
-from nodescraper.connection.redfish import RedfishSshProxyConnectionManager
+from nodescraper.connection.redfish import AmcRedfishSshProxyConnectionManager
 from nodescraper.pluginregistry import PluginRegistry
 from nodescraper.plugins.ooband.redfish_endpoint import (
     AmcRedfishEndpointPlugin,
@@ -70,7 +70,7 @@ def test_redfish_endpoint_plugin_class_attributes():
 
 
 def test_amc_endpoint_plugin_uses_the_ssh_proxy():
-    assert AmcRedfishEndpointPlugin.CONNECTION_TYPE is RedfishSshProxyConnectionManager
+    assert AmcRedfishEndpointPlugin.CONNECTION_TYPE is AmcRedfishSshProxyConnectionManager
     assert AmcRedfishEndpointPlugin.COLLECTOR is RedfishEndpointCollector
     assert AmcRedfishEndpointPlugin.ANALYZER is RedfishEndpointAnalyzer
     assert AmcRedfishEndpointPlugin.DATA_MODEL is RedfishEndpointPlugin.DATA_MODEL

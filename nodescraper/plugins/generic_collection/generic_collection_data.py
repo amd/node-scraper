@@ -25,7 +25,7 @@
 ###############################################################################
 from typing import Optional
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from nodescraper.models import DataModel
 
@@ -36,10 +36,18 @@ class CommandCollectionResult(DataModel):
     command: str
     name: str
     success: bool
-    exit_code: int
+    exit_code: Optional[int] = None
     sudo: bool = False
     stdout: Optional[str] = None
     stderr: Optional[str] = None
+    skipped: bool = False
+    skip_reason: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _require_exit_code_unless_skipped(self) -> "CommandCollectionResult":
+        if self.exit_code is None and not self.skipped:
+            raise ValueError("exit_code is required unless the command was skipped")
+        return self
 
 
 class GenericCollectionDataModel(DataModel):

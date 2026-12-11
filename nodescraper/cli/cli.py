@@ -29,7 +29,6 @@ import functools
 import json
 import logging
 import os
-import platform
 import sys
 import uuid
 from collections.abc import Callable, Collection, Sequence
@@ -44,10 +43,12 @@ from nodescraper.cli.constants import (
 )
 from nodescraper.cli.dynamicparserbuilder import DynamicParserBuilder
 from nodescraper.cli.helper import (
+    build_run_dir_name,
     dump_results_to_csv,
     generate_reference_config,
     generate_reference_config_from_logs,
     generate_summary,
+    get_log_name_slug,
     get_plugin_configs,
     get_system_info,
     log_system_info,
@@ -55,6 +56,7 @@ from nodescraper.cli.helper import (
     parse_gen_plugin_config,
     process_args,
     validate_plugin_config_types,
+    warn_if_sys_location_used,
 )
 from nodescraper.cli.host_cli_embed import (
     apply_host_cli_args_to_parsed_args,
@@ -107,15 +109,21 @@ def _add_cli_root_globals(
     )
 
     parser.add_argument(
-        "--sys-name", default=platform.node(), help="System name", metavar=META_VAR_MAP[str]
+        "--sys-name",
+        default=None,
+        help="System name, used for logging and as a human reference",
+        metavar=META_VAR_MAP[str],
     )
 
     parser.add_argument(
         "--sys-location",
         type=str.upper,
         choices=[e.name for e in SystemLocation],
-        default="LOCAL",
-        help="Location of target system",
+        default=None,
+        help=(
+            "DEPRECATED: Location of target system. Local vs remote in-band execution is now "
+            "chosen by --connection-config (an InBandConnectionManager entry means SSH)"
+        ),
     )
 
     parser.add_argument(
@@ -188,7 +196,7 @@ def _add_cli_root_globals(
         "--no-console-log",
         action="store_true",
         help="Write logs only to nodescraper.log under the run directory; do not print to stdout. "
-        "If no run log directory would be created (e.g. --log-path None), uses ./scraper_logs_<host>_<timestamp>/ "
+        "If no run log directory would be created (e.g. --log-path None), uses ./scraper_logs_[<sys-name>_]<timestamp>/ "
         "like the default layout.",
     )
 
@@ -401,7 +409,10 @@ def build_parser(
             model_type_map = parser_builder.build_plugin_parser()
         except Exception as e:
             logging.getLogger(DEFAULT_LOGGER).error(
-                "Exception building arg parsers for %s: %s", plugin_name, e, exc_info=True
+                "Exception building arg parsers for %s: %s",
+                plugin_name,
+                e,
+                exc_info=True,
             )
             continue
         plugin_subparser_map[plugin_name] = (plugin_subparser, model_type_map)
@@ -559,13 +570,13 @@ def main(
             apply_host_cli_args_to_parsed_args(parsed_args, host_cli_args)
             merge_plugin_connection_config_from_host_ns(parsed_args, host_cli_args)
             system_info = get_system_info(parsed_args)
-            sname = system_info.name.lower().replace("-", "_").replace(".", "_")
+            sname = get_log_name_slug(system_info)
             timestamp = datetime.datetime.now().strftime("%Y_%m_%d-%I_%M_%S_%p")
 
             if parsed_args.log_path:
                 log_path = os.path.join(
                     parsed_args.log_path,
-                    f"scraper_logs_{sname}_{timestamp}",
+                    build_run_dir_name(sname, timestamp),
                 )
                 os.makedirs(log_path)
             else:
@@ -573,7 +584,7 @@ def main(
 
             if parsed_args.no_console_log and not log_path:
                 base_dir = parsed_args.log_path if parsed_args.log_path else "."
-                log_path = os.path.join(base_dir, f"scraper_logs_{sname}_{timestamp}")
+                log_path = os.path.join(base_dir, build_run_dir_name(sname, timestamp))
                 os.makedirs(log_path, exist_ok=True)
 
             logger = setup_logger(
@@ -581,6 +592,7 @@ def main(
                 log_path,
                 console=not parsed_args.no_console_log,
             )
+            warn_if_sys_location_used(parsed_args, system_info, logger)
             if log_path:
                 logger.info("Log path: %s", log_path)
 
@@ -653,7 +665,6 @@ def main(
                 sys.exit(0)
 
             if parsed_args.subcmd == "gen-plugin-config":
-
                 if parsed_args.reference_config_from_logs:
                     ref_config = generate_reference_config_from_logs(
                         parsed_args.reference_config_from_logs, plugin_reg, logger

@@ -13,7 +13,6 @@ left unchanged for callers that do not need host/VF support.
 from __future__ import annotations
 
 import io
-import json
 import re
 from tarfile import TarFile
 from typing import Any, Optional, Union
@@ -145,41 +144,16 @@ class AmdSmiFlavorCollector(AmdSmiCollector):
             self._log_event(
                 category=EventCategory.APPLICATION,
                 description="Error running amd-smi command",
-                data={"command": cmd, "exit_code": cmd_ret.exit_code, "stderr": cmd_ret.stderr},
+                data={
+                    "command": cmd,
+                    "exit_code": cmd_ret.exit_code,
+                    "stderr": cmd_ret.stderr,
+                },
                 priority=EventPriority.ERROR,
                 console_log=True,
             )
             return None
         return cmd_ret.stdout
-
-    def _run_amd_smi_dict(
-        self,
-        cmd: str,
-        sudo: Optional[bool] = None,
-        raise_event: bool = True,
-        *,
-        patch_invalid_json: bool = False,
-    ) -> Union[dict, list, None]:
-        """Run an amd-smi command with --json and parse the output."""
-        cmd += " --json"
-        cmd_ret = self._run_amd_smi(cmd, sudo=sudo)
-        if not cmd_ret:
-            return None
-        try:
-            if patch_invalid_json:
-                # amd-smi has been observed to emit invalid JSON ("]\n[") between records.
-                cmd_ret = cmd_ret.replace("]\n[", ",")
-            return json.loads(cmd_ret)
-        except json.JSONDecodeError as e:
-            if raise_event:
-                self._log_event(
-                    category=EventCategory.APPLICATION,
-                    description=f"Error parsing command: `{cmd}` json data",
-                    data={"cmd": cmd, "exception": get_exception_traceback(e)},
-                    priority=EventPriority.ERROR,
-                    console_log=True,
-                )
-            return None
 
     def _check_command_supported(self, command: str) -> bool:
         """Log an INFO event when amd-smi help does not list the command."""
@@ -277,7 +251,9 @@ class AmdSmiFlavorCollector(AmdSmiCollector):
 
     # ---- raw-JSON getters (flavor-aware commands) --------------------------------
 
-    def _get_amdsmi_version(self) -> Union[AmdSmiVersion, HostDriverAmdSmiVersion, None]:  # type: ignore[override]
+    def _get_amdsmi_version(  # type: ignore[override]
+        self,
+    ) -> Union[AmdSmiVersion, HostDriverAmdSmiVersion, None]:  # type: ignore[override]
         """Pick the version model by flavor (host nests fields under a "version" key)."""
         ret = self._run_amd_smi_dict("version")
         model = HostDriverAmdSmiVersion if self.is_host_driver else AmdSmiVersion
@@ -286,7 +262,12 @@ class AmdSmiFlavorCollector(AmdSmiCollector):
     def get_gpu_list(self) -> Union[dict, list, None]:  # type: ignore[override]
         if not self._check_command_supported("list"):
             return None
-        return self._run_amd_smi_dict("list", patch_invalid_json=True)
+        list_data = self._run_amd_smi_dict("list")
+        # if it is a list of lists, flatten it to a single list
+        if isinstance(list_data, list) and len(list_data) > 0 and isinstance(list_data[0], list):
+            if all(isinstance(item, list) for item in list_data):
+                list_data = [item for sublist in list_data for item in sublist]
+        return list_data
 
     def get_process(self) -> Union[dict, list, None]:  # type: ignore[override]
         if not self._check_command_supported("process"):
@@ -388,7 +369,7 @@ class AmdSmiFlavorCollector(AmdSmiCollector):
                 xgmi_metric_data = xgmi_metric_data[0]
 
         link_flag = "--link-status" if self.is_host_driver else "-l"
-        xgmi_link_data = self._run_amd_smi_dict(f"xgmi {link_flag}", raise_event=False)
+        xgmi_link_data = self._run_amd_smi_dict(f"xgmi {link_flag}")
         if isinstance(xgmi_link_data, dict) and "link_status" in xgmi_link_data:
             xgmi_link_data = xgmi_link_data["link_status"]
         if xgmi_link_data is None:
@@ -416,7 +397,10 @@ class AmdSmiFlavorCollector(AmdSmiCollector):
             sudo=self._amd_smi_needs_sudo,
         )
         cper_zip = self._read_sut_file(
-            f"{AMD_SMI_CPER_FOLDER}.tar.gz", encoding=None, strip=False, log_artifact=True
+            f"{AMD_SMI_CPER_FOLDER}.tar.gz",
+            encoding=None,
+            strip=False,
+            log_artifact=True,
         )
         if not hasattr(cper_zip, "contents"):
             return [], {}

@@ -660,7 +660,11 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                 category=EventCategory.PLATFORM,
                 description=desc,
                 priority=EventPriority.ERROR,
-                data={"gpus": unavailable, "min_hbm_gib_per_gpu": minimum_gib, "details": details},
+                data={
+                    "gpus": unavailable,
+                    "min_hbm_gib_per_gpu": minimum_gib,
+                    "details": details,
+                },
                 console_log=True,
             )
         if short:
@@ -1150,12 +1154,7 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
             return
 
         if expected_xgmi_speed is None or len(expected_xgmi_speed) == 0:
-            self._log_event(
-                category=EventCategory.IO,
-                description=("Expected XGMI link speed not set; skipping XGMI link speed analysis"),
-                priority=EventPriority.INFO,
-                console_log=True,
-            )
+            self._check_xgmi_link_metrics_consistency(xgmi_metric)
             return
 
         for xgmi_data in xgmi_metric:
@@ -1221,6 +1220,79 @@ class AmdSmiAnalyzer(CperAnalysisTaskMixin, DataAnalyzer[AmdSmiDataModel, None])
                         "details": details,
                     },
                     console_log=True,
+                )
+
+    @staticmethod
+    def _format_xgmi_value_unit(value_unit: Optional[ValueUnit]) -> Optional[str]:
+        """Format an XGMI ValueUnit as a comparable "<float> <unit>" string.
+
+        Args:
+            value_unit (Optional[ValueUnit]): bit_rate or max_bandwidth value
+
+        Returns:
+            Optional[str]: formatted string, or None when the value is missing or non-numeric
+        """
+        if value_unit is None or value_unit.value is None:
+            return None
+        try:
+            return f"{float(value_unit.value):g} {value_unit.unit}".strip()
+        except (TypeError, ValueError):
+            return None
+
+    def _check_xgmi_link_metrics_consistency(self, xgmi_metric: list[XgmiMetrics]) -> None:
+        """Check XGMI link_metrics (bit_rate, max_bandwidth) agree across all GPUs.
+
+        Used when no expected XGMI speed is configured: the collected link_metrics
+        are compared against each other instead of against a reference value.
+
+        Args:
+            xgmi_metric (list[XgmiMetrics]): XGMI metrics data
+        """
+        bit_rates: dict[int, Optional[str]] = {}
+        max_bandwidths: dict[int, Optional[str]] = {}
+        for xgmi_data in xgmi_metric:
+            bit_rates[xgmi_data.gpu] = self._format_xgmi_value_unit(xgmi_data.link_metrics.bit_rate)
+            max_bandwidths[xgmi_data.gpu] = self._format_xgmi_value_unit(
+                xgmi_data.link_metrics.max_bandwidth
+            )
+
+        if all(bit_rate is None for bit_rate in bit_rates.values()):
+            self._log_event(
+                category=EventCategory.IO,
+                description=(
+                    "Expected XGMI link speed not set and no XGMI bit rate reported; "
+                    "skipping XGMI link speed analysis"
+                ),
+                priority=EventPriority.INFO,
+            )
+            return
+
+        for metric_name, per_gpu in (
+            ("link speed", bit_rates),
+            ("max bandwidth", max_bandwidths),
+        ):
+            missing = sorted(gpu for gpu, metric_value in per_gpu.items() if metric_value is None)
+            distinct = sorted(
+                {metric_value for metric_value in per_gpu.values() if metric_value is not None}
+            )
+            if metric_name == "max bandwidth" and not distinct:
+                # max_bandwidth is optional in amd-smi output; nothing to compare
+                continue
+            if len(distinct) > 1 or missing:
+                details = f"XGMI {metric_name} differs across GPUs: values {distinct}" + (
+                    f", not reported for GPU(s) {missing}" if missing else ""
+                )
+                self._log_event(
+                    category=EventCategory.IO,
+                    description=details,
+                    priority=EventPriority.ERROR,
+                    data={
+                        "metric": metric_name,
+                        "per_gpu": {
+                            str(gpu): metric_value for gpu, metric_value in sorted(per_gpu.items())
+                        },
+                        "details": details,
+                    },
                 )
 
     def check_fabric(

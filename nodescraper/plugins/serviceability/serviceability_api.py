@@ -355,14 +355,14 @@ def split_recommendation_actions(
 
 def top_action_summary(
     block: ServiceabilityBlock,
-    system_name: str,
+    system_name: Optional[str],
     analyzed_at: str,
 ) -> dict[str, Any]:
     """Build a top-service-action summary payload from a hub result.
 
     Args:
         block: Serviceability block returned by the hub.
-        system_name: Name of the analyzed system.
+        system_name: Name of the analyzed system, or None when no name was supplied.
         analyzed_at: ISO timestamp for when analysis ran.
 
     Returns:

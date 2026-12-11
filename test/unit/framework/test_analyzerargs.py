@@ -24,7 +24,11 @@
 #
 ###############################################################################
 
+import json
+from typing import Optional
+
 import pytest
+from pydantic import SecretStr
 
 from nodescraper.models import AnalyzerArgs
 
@@ -49,3 +53,27 @@ def test_build_from_model(dummy_data_model):
 def test_base_build_from_model_not_implemented():
     with pytest.raises(NotImplementedError):
         AnalyzerArgs.build_from_model("anything")
+
+
+class SecretAnalyzerArgs(AnalyzerArgs):
+    pattern: str = "error"
+    api_token: Optional[SecretStr] = None
+
+
+def test_analyzer_args_json_dump_keeps_values():
+    assert MyArgs(args_foo=3).model_dump(mode="json") == {"args_foo": 3}
+
+
+def test_analyzer_args_json_dump_masks_secret_fields():
+    args = SecretAnalyzerArgs(api_token="sentinel-secret")
+
+    scrubbed = args.model_dump(mode="json")
+
+    assert scrubbed == {"pattern": "error", "api_token": "**********"}
+    assert "sentinel-secret" not in json.dumps(scrubbed)
+    assert args.api_token is not None and args.api_token.get_secret_value() == "sentinel-secret"
+
+
+def test_analyzer_args_json_dump_drops_unset_secret():
+    # AnalyzerArgs' serializer drops None values in JSON mode too
+    assert SecretAnalyzerArgs().model_dump(mode="json") == {"pattern": "error"}

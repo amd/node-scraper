@@ -391,3 +391,94 @@ def test_grouped_missing_timestamp_uses_utc_epoch(system_info):
     assert res.status == ExecutionStatus.ERROR
     assert res.events[0].data["first_occurrence"] == datetime(1970, 1, 1, tzinfo=timezone.utc)
     assert res.events[0].data["last_occurrence"] == datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def test_grouped_events_include_timestamps_list(system_info):
+    ts1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    ts2 = datetime(2026, 1, 1, 11, 0, 0, tzinfo=timezone.utc)
+    ts3 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    journal_data = JournalData(
+        journal_log="",
+        journal_content_json=[
+            JournalJsonEntry(MESSAGE="repeated error", PRIORITY=3, REALTIME_TIMESTAMP=ts1),
+            JournalJsonEntry(MESSAGE="repeated error", PRIORITY=3, REALTIME_TIMESTAMP=ts2),
+            JournalJsonEntry(MESSAGE="repeated error", PRIORITY=3, REALTIME_TIMESTAMP=ts3),
+        ],
+    )
+    analyzer = JournalAnalyzer(system_info=system_info)
+    res = analyzer.analyze_data(data=journal_data, args=JournalAnalyzerArgs(check_priority=5))
+
+    assert len(res.events) == 1
+    event = res.events[0]
+    assert event.data["count"] == 3
+    assert event.data["timestamps"] == [ts1.isoformat(), ts2.isoformat(), ts3.isoformat()]
+    assert event.occurrences == [ts1, ts2, ts3]
+
+
+def test_grouped_events_timestamps_missing_entries_omitted(system_info):
+    ts1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    journal_data = JournalData(
+        journal_log="",
+        journal_content_json=[
+            JournalJsonEntry(MESSAGE="repeated error", PRIORITY=3, REALTIME_TIMESTAMP=ts1),
+            JournalJsonEntry(MESSAGE="repeated error", PRIORITY=3, REALTIME_TIMESTAMP=None),
+        ],
+    )
+    analyzer = JournalAnalyzer(system_info=system_info)
+    res = analyzer.analyze_data(data=journal_data, args=JournalAnalyzerArgs(check_priority=5))
+
+    assert len(res.events) == 1
+    event = res.events[0]
+    assert event.data["count"] == 2
+    assert len(event.data["timestamps"]) == 1
+    assert event.data["timestamps"][0] == ts1.isoformat()
+
+
+def test_oversized_group_truncates_oldest_timestamps(system_info):
+    entries = [
+        JournalJsonEntry(
+            MESSAGE="repeated error",
+            PRIORITY=3,
+            REALTIME_TIMESTAMP=datetime(
+                2026, 1, 1, i // 3600, (i // 60) % 60, i % 60, tzinfo=timezone.utc
+            ),
+        )
+        for i in range(5000)
+    ]
+    journal_data = JournalData(journal_log="", journal_content_json=entries)
+    analyzer = JournalAnalyzer(system_info=system_info)
+    res = analyzer.analyze_data(data=journal_data, args=JournalAnalyzerArgs(check_priority=5))
+
+    assert res.status == ExecutionStatus.ERROR
+    assert len(res.events) == 1
+    event = res.events[0]
+    assert event.data["count"] == 5000
+    assert event.data["timestamps_omitted"] == 2500
+    assert len(event.data["timestamps"]) == 2500
+    all_input_ts = sorted(e.REALTIME_TIMESTAMP.isoformat() for e in entries if e.REALTIME_TIMESTAMP)
+    newest_half = all_input_ts[len(all_input_ts) // 2 :]
+    assert event.data["timestamps"] == newest_half
+
+
+def test_very_large_group_requires_multiple_reductions(system_info):
+    entries = [
+        JournalJsonEntry(
+            MESSAGE="repeated error",
+            PRIORITY=3,
+            REALTIME_TIMESTAMP=datetime(
+                2026, 1, 1, i // 3600, (i // 60) % 60, i % 60, tzinfo=timezone.utc
+            ),
+        )
+        for i in range(10000)
+    ]
+    journal_data = JournalData(journal_log="", journal_content_json=entries)
+    analyzer = JournalAnalyzer(system_info=system_info)
+    res = analyzer.analyze_data(data=journal_data, args=JournalAnalyzerArgs(check_priority=5))
+
+    assert res.status == ExecutionStatus.ERROR
+    assert len(res.events) == 1
+    event = res.events[0]
+    assert event.data["count"] == 10000
+    assert len(event.data["timestamps"]) < 10000
+    assert event.data["timestamps_omitted"] == 10000 - len(event.data["timestamps"])
+    assert event.data["timestamps_omitted"] > 5000

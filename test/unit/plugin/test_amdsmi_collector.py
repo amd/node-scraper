@@ -40,8 +40,59 @@ from nodescraper.plugins.inband.amdsmi.amdsmi_collector import (
 )
 from nodescraper.plugins.inband.amdsmi.amdsmidata import (
     AmdSmiDataModel,
+    AmdSmiListItem,
+    ValueUnit,
 )
 from nodescraper.plugins.inband.amdsmi.collector_args import AmdSmiCollectorArgs
+
+AMD_SMI_LIST_GPU = """[
+ {
+        "gpu": 0,
+        "bdf": "0000:a1:00.0",
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "kfd_id": 1001,
+        "node_id": 2,
+        "partition_id": 0
+    },
+    {
+        "gpu": 1,
+        "bdf": "0000:a2:00.0",
+        "uuid": "00000000-0000-0000-0000-000000000002",
+        "kfd_id": 1002,
+        "node_id": 3,
+        "partition_id": 0
+    },
+    {
+        "gpu": 2,
+        "bdf": "0000:a3:00.0",
+        "uuid": "00000000-0000-0000-0000-000000000003",
+        "kfd_id": 1003,
+        "node_id": 4,
+        "partition_id": 0
+    },
+    {
+        "gpu": 3,
+        "bdf": "0000:a4:00.0",
+        "uuid": "00000000-0000-0000-0000-000000000004",
+        "kfd_id": 1004,
+        "node_id": 5,
+        "partition_id": 0
+    }
+]"""
+AMD_SMI_LIST_AI_NIC = """
+[
+    {
+        "ai_nic": 0,
+        "bdf": "0000:f1:00.0",
+        "permanent_address": "00:00:00:00:00:01",
+        "product_name": "N/A",
+        "part_number": "N/A",
+        "serial_number": "N/A",
+        "vendor_name": "AMD"
+    }
+]
+"""
+AMD_SMI_LIST_GPU_AND_AI_NIC = AMD_SMI_LIST_GPU + "\n" + AMD_SMI_LIST_AI_NIC
 
 
 def test_collector_args_instantiation():
@@ -93,7 +144,13 @@ def mock_commands(monkeypatch):
         if "version --json" in cmd:
             return make_cmd_result(
                 make_json_response(
-                    [{"tool": "amdsmi", "amdsmi_library_version": "1.2.3", "rocm_version": "6.1.0"}]
+                    [
+                        {
+                            "tool": "amdsmi",
+                            "amdsmi_library_version": "1.2.3",
+                            "rocm_version": "6.1.0",
+                        }
+                    ]
                 )
             )
 
@@ -137,7 +194,11 @@ def mock_commands(monkeypatch):
                                     "pid": 9999,
                                     "mem": 0,
                                     "engine_usage": {"gfx": 0, "enc": 0},
-                                    "memory_usage": {"gtt_mem": 0, "cpu_mem": 0, "vram_mem": 0},
+                                    "memory_usage": {
+                                        "gtt_mem": 0,
+                                        "cpu_mem": 0,
+                                        "vram_mem": 0,
+                                    },
                                     "cu_occupancy": 0,
                                 },
                             ],
@@ -149,11 +210,23 @@ def mock_commands(monkeypatch):
         if "partition --json" in cmd:
             json_output = (
                 make_json_response(
-                    [{"gpu": 0, "memory_partition": "NPS1", "compute_partition": "CPX_DISABLED"}]
+                    [
+                        {
+                            "gpu": 0,
+                            "memory_partition": "NPS1",
+                            "compute_partition": "CPX_DISABLED",
+                        }
+                    ]
                 )
                 + "\n"
                 + make_json_response(
-                    [{"gpu": 1, "memory_partition": "NPS1", "compute_partition": "CPX_DISABLED"}]
+                    [
+                        {
+                            "gpu": 1,
+                            "memory_partition": "NPS1",
+                            "compute_partition": "CPX_DISABLED",
+                        }
+                    ]
                 )
                 + "\n"
                 + make_json_response(
@@ -221,7 +294,10 @@ def mock_commands(monkeypatch):
                                     "vbios_part_number": "PN123",
                                     "vbios_version": "V1",
                                 },
-                                "driver": {"driver_name": "amdgpu", "driver_version": "6.1.0"},
+                                "driver": {
+                                    "driver_name": "amdgpu",
+                                    "driver_version": "6.1.0",
+                                },
                                 "numa": {"node": 3, "affinity": 0},
                                 "vram": {
                                     "vram_type": "HBM3",
@@ -366,6 +442,76 @@ def test_get_gpu_list(collector):
     assert gpu_list[0].gpu == 0
     assert gpu_list[0].bdf == "0000:0b:00.0"
     assert gpu_list[0].uuid == "GPU-UUID-123"
+
+
+def test_get_gpu_list_with_ai_nic_block(conn_mock, system_info, monkeypatch):
+    """GPU list followed by an AI-NIC list yields the GPUs only, with no parse error."""
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "list --json" in cmd:
+            return make_cmd_result(AMD_SMI_LIST_GPU_AND_AI_NIC)
+        return make_cmd_result("", f"Unknown command: {cmd}", 1)
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    gpu_list = c.get_gpu_list()
+    c.result.finalize()
+
+    assert gpu_list is not None
+    assert all(isinstance(item, AmdSmiListItem) for item in gpu_list)
+    assert [item.gpu for item in gpu_list] == [0, 1, 2, 3]
+    assert [item.bdf for item in gpu_list] == [
+        "0000:a1:00.0",
+        "0000:a2:00.0",
+        "0000:a3:00.0",
+        "0000:a4:00.0",
+    ]
+    assert gpu_list[3].uuid == "00000000-0000-0000-0000-000000000004"
+    assert gpu_list[3].kfd_id == 1004
+    assert gpu_list[3].node_id == 5
+    assert not any(item.bdf == "0000:f1:00.0" for item in gpu_list)
+    assert c.result.status == ExecutionStatus.WARNING  # It is a warning because of bad json data..
+    assert not any(event.priority > EventPriority.WARNING for event in c.result.events)
+
+
+def test_get_gpu_list_2(conn_mock, system_info, monkeypatch):
+    """GPU list yields the GPUs only, with no parse error."""
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "list --json" in cmd:
+            return make_cmd_result(AMD_SMI_LIST_GPU)
+        return make_cmd_result("", f"Unknown command: {cmd}", 1)
+
+    c = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(c, "_run_sut_cmd", mock_run_sut_cmd)
+
+    gpu_list = c.get_gpu_list()
+    c.result.finalize()
+
+    assert gpu_list is not None
+    assert all(isinstance(item, AmdSmiListItem) for item in gpu_list)
+    assert [item.gpu for item in gpu_list] == [0, 1, 2, 3]
+    assert [item.bdf for item in gpu_list] == [
+        "0000:a1:00.0",
+        "0000:a2:00.0",
+        "0000:a3:00.0",
+        "0000:a4:00.0",
+    ]
+    assert gpu_list[3].uuid == "00000000-0000-0000-0000-000000000004"
+    assert gpu_list[3].kfd_id == 1004
+    assert gpu_list[3].node_id == 5
+    # A single GPU array is valid JSON: no multi-document fallback, so nothing is logged.
+    assert c.result.status == ExecutionStatus.OK
+    assert not any(event.priority >= EventPriority.WARNING for event in c.result.events)
 
 
 def test_get_process(collector):
@@ -577,6 +723,133 @@ def test_static_numa_node_na(conn_mock, system_info, monkeypatch):
     assert stat[0].numa.affinity == "N/A"
     assert stat[1].numa.node == 3
     assert stat[1].numa.affinity == 0
+
+
+def make_static_collector(conn_mock, system_info, monkeypatch, static_payload) -> AmdSmiCollector:
+    """Create a collector whose only mocked amd-smi command is `static`."""
+
+    def mock_run_sut_cmd(cmd: str) -> MagicMock:
+        if "which amd-smi" in cmd:
+            return make_cmd_result("/usr/bin/amd-smi")
+        if "static -g all --json" in cmd:
+            return make_cmd_result(make_json_response(static_payload))
+        return make_cmd_result("")
+
+    collector = AmdSmiCollector(
+        system_info=system_info,
+        system_interaction_level=SystemInteractionLevel.PASSIVE,
+        connection=conn_mock,
+    )
+    monkeypatch.setattr(collector, "_run_sut_cmd", mock_run_sut_cmd)
+    return collector
+
+
+def test_static_bus_pcie_levels_collected(conn_mock, system_info, monkeypatch):
+    """A pcie_levels block is kept on StaticBus; "N/A" becomes None."""
+    pcie_levels_block = {"Level 0": "2.5 GT/s x16", "Level 1": "32 GT/s x16"}
+    collector = make_static_collector(
+        conn_mock,
+        system_info,
+        monkeypatch,
+        [
+            {"gpu": 0, "bus": {"bdf": "0000:0b:00.0", "pcie_levels": pcie_levels_block}},
+            {"gpu": 1, "bus": {"bdf": "0000:0c:00.0", "pcie_levels": "N/A"}},
+        ],
+    )
+
+    static_data = collector.get_static()
+
+    assert static_data is not None and len(static_data) == 2
+    assert static_data[0].bus.pcie_levels == pcie_levels_block
+    assert static_data[1].bus.pcie_levels is None
+
+
+def test_static_cache_info_list_collected(conn_mock, system_info, monkeypatch):
+    """Newer amd-smi emits a top-level cache_info list; cache_acronym, cache_size and
+    total_cache_size are kept with their units."""
+    collector = make_static_collector(
+        conn_mock,
+        system_info,
+        monkeypatch,
+        [
+            {
+                "gpu": 0,
+                "bus": {"bdf": "0000:0b:00.0"},
+                "cache_info": [
+                    {
+                        "cache": 0,
+                        "cache_acronym": "L1D",
+                        "cache_properties": ["DATA_CACHE", "SIMD_CACHE"],
+                        "cache_size": {"value": 32, "unit": "KB"},
+                        "cache_level": 1,
+                        "max_num_cu_shared": 1,
+                        "num_cache_instance": 256,
+                        "total_cache_size": {"value": 8192, "unit": "KB"},
+                    },
+                    {
+                        "cache": 1,
+                        "cache_acronym": "N/A",
+                        "cache_properties": ["DATA_CACHE"],
+                        "cache_size": "N/A",
+                        "cache_level": 2,
+                        "max_num_cu_shared": 8,
+                        "num_cache_instance": 16,
+                        "total_cache_size": "N/A",
+                    },
+                ],
+            }
+        ],
+    )
+
+    static_data = collector.get_static()
+
+    assert static_data is not None and len(static_data) == 1
+    cache_info = static_data[0].cache_info
+    assert len(cache_info) == 2
+    assert cache_info[0].cache_acronym == "L1D"
+    assert cache_info[0].cache_size == ValueUnit(value=32, unit="KB")
+    assert cache_info[0].total_cache_size == ValueUnit(value=8192, unit="KB")
+    assert cache_info[0].cache_level.value == 1
+    assert cache_info[1].cache_acronym is None
+    assert cache_info[1].cache_size is None
+    assert cache_info[1].total_cache_size is None
+
+
+def test_static_legacy_cache_block_leaves_new_cache_fields_none(
+    conn_mock, system_info, monkeypatch
+):
+    """Older amd-smi nests cache entries under cache.cache without the newer keys."""
+    collector = make_static_collector(
+        conn_mock,
+        system_info,
+        monkeypatch,
+        [
+            {
+                "gpu": 0,
+                "bus": {"bdf": "0000:0b:00.0"},
+                "cache": {
+                    "cache": [
+                        {
+                            "cache_level": 1,
+                            "max_num_cu_shared": 8,
+                            "num_cache_instance": 32,
+                            "cache_size": 262144,
+                            "cache_properties": "PropertyA; PropertyB",
+                        }
+                    ]
+                },
+            }
+        ],
+    )
+
+    static_data = collector.get_static()
+
+    assert static_data is not None and len(static_data) == 1
+    cache_entry = static_data[0].cache_info[0]
+    assert cache_entry.cache_size == ValueUnit(value=262144, unit="")
+    assert cache_entry.cache_acronym is None
+    assert cache_entry.total_cache_size is None
+    assert static_data[0].bus.pcie_levels is None
 
 
 def test_json_parse_error(conn_mock, system_info, monkeypatch):
@@ -969,7 +1242,13 @@ def test_collect_data_with_both_auto_and_custom_cper(conn_mock, system_info, mon
         if "version --json" in cmd:
             return make_cmd_result(
                 make_json_response(
-                    [{"tool": "amdsmi", "amdsmi_library_version": "1.2.3", "rocm_version": "6.1.0"}]
+                    [
+                        {
+                            "tool": "amdsmi",
+                            "amdsmi_library_version": "1.2.3",
+                            "rocm_version": "6.1.0",
+                        }
+                    ]
                 )
             )
         if "list --json" in cmd:
@@ -1246,6 +1525,37 @@ def test_get_node_real_hardware_shape(conn_mock, system_info, monkeypatch):
     assert temps["IBC"].value == -1
 
 
+def test_get_node_base_board_temperature_na(conn_mock, system_info, monkeypatch):
+    """Base board sensors amd-smi cannot read ("N/A") are skipped instead of
+    failing validation and skipping the whole node entry."""
+    payload = [
+        {
+            "node": {
+                "power_management": {"limit": {"value": 0, "unit": "W"}, "status": "DISABLED"},
+                "base_board": {
+                    "temperature": {
+                        "UBB_FPGA": "N/A",
+                        "UBB_FRONT": {"value": 30, "unit": "°C"},
+                    }
+                },
+            }
+        }
+    ]
+    collector = make_node_collector(conn_mock, system_info, monkeypatch, payload)
+
+    node = collector.get_node()
+
+    assert len(node) == 1
+    temperature_readings = node[0].node.base_board.temperature
+    assert "UBB_FPGA" not in temperature_readings
+    assert temperature_readings["UBB_FRONT"].value == 30
+    assert not [
+        event
+        for event in collector.result.events
+        if "Failed to build NodeInfo" in event.description
+    ]
+
+
 # CPU / CORE METRICS
 
 
@@ -1262,8 +1572,14 @@ def cpu_metric_json_entry(cpu: int = 0) -> dict[str, Any]:
         "freq_metrics": {
             "fclkmemclk": {"fclk": "1000 MHz", "mclk": "2000 MHz"},
             "cclkfreqlimit": "2000 MHz",
-            "soc_current_active_freq_limit": {"freq": "2000 MHz", "freq_src": "['Example']"},
-            "soc_freq_range": {"max_socket_freq": "2000 MHz", "min_socket_freq": "500 MHz"},
+            "soc_current_active_freq_limit": {
+                "freq": "2000 MHz",
+                "freq_src": "['Example']",
+            },
+            "soc_freq_range": {
+                "max_socket_freq": "2000 MHz",
+                "min_socket_freq": "500 MHz",
+            },
         },
         "c0_residency": {"residency": "1 %"},
         "svi_telemetry_all_rails": {"power": "1000 mW"},
@@ -1505,7 +1821,8 @@ def test_get_cpu_dimm_temp_range_rate(conn_mock, system_info, monkeypatch):
     """Plain-int fields (no units) parse directly; N/A collapses the group."""
     responses = {
         "metric --cpu-dimm-temp-range-rate 0": _dimm_payload(
-            "dimm_temp_range_rate", {"dimm_temperature_range": 0, "dimm_refresh_rate": 0}
+            "dimm_temp_range_rate",
+            {"dimm_temperature_range": 0, "dimm_refresh_rate": 0},
         ),
         "metric --cpu-dimm-temp-range-rate 1": _dimm_payload("dimm_temp_range_rate", "N/A"),
         "metric --cpu-dimm-temp-range-rate 2": _dimm_payload("dimm_temp_range_rate", "N/A"),

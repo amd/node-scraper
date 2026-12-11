@@ -204,13 +204,38 @@ class Task(abc.ABC):
             timestamp (Optional[datetime.datetime], optional): The timestamp of the event. Defaults to None.
             console_log (bool, optional): Whether to also log the event to the console. Defaults to False.
         """
-        event = self._build_event(
-            category=category,
-            description=description,
-            priority=priority,
-            data=data,
-            timestamp=timestamp,
-        )
+        try:
+            event = self._build_event(
+                category=category,
+                description=description,
+                priority=priority,
+                data=data,
+                timestamp=timestamp,
+            )
+        except ValueError as exc:
+            timestamps = data.get("timestamps") if isinstance(data, dict) else None
+            if "100KB" not in str(exc) or not isinstance(timestamps, list) or len(timestamps) < 2:
+                raise
+            keep = sorted(timestamps)
+            while True:
+                keep = keep[len(keep) // 2 :]
+                data = {
+                    **data,
+                    "timestamps": keep,
+                    "timestamps_omitted": len(timestamps) - len(keep),
+                }
+                try:
+                    event = self._build_event(
+                        category=category,
+                        description=description,
+                        priority=priority,
+                        data=data,
+                        timestamp=timestamp,
+                    )
+                    break
+                except ValueError:
+                    if len(keep) <= 1:
+                        raise
 
         if console_log:
             level = getattr(logging, priority.name, logging.INFO)

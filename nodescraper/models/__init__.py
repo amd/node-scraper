@@ -25,6 +25,7 @@
 ###############################################################################
 from .analyzerargs import AnalyzerArgs
 from .collectorargs import CollectorArgs
+from .connectionparams import ConnectionParams
 from .datamodel import DataModel, FileModel, TDataModel
 from .datapluginresult import DataPluginResult
 from .event import Event, bounded_description
@@ -37,6 +38,7 @@ from .priority_override import (
     PriorityOverrideRule,
     apply_priority_override_rules,
 )
+from .sensitive import Sensitive
 from .systeminfo import SystemInfo, tray_gpu_count
 from .taskresult import TaskResult
 from .timerangeargs import TimeRangeAnalysisArgs
@@ -44,6 +46,8 @@ from .timerangeargs import TimeRangeAnalysisArgs
 __all__ = [
     "AnalyzerArgs",
     "CollectorArgs",
+    "ConnectionParams",
+    "Sensitive",
     "DataModel",
     "FileModel",
     "TDataModel",

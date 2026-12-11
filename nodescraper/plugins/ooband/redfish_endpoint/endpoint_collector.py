@@ -52,6 +52,7 @@ from nodescraper.models import TaskResult
 
 from .collector_args import RedfishEndpointCollectorArgs
 from .endpoint_data import RedfishEndpointDataModel
+from .known_defect import KnownDefect, known_http_status
 
 _REFERENCE_KEYS = frozenset(
     {
@@ -307,6 +308,36 @@ def _fetch_one_paged(
     return connection_copy.run_get_paged(path, max_pages=max_pages)
 
 
+def _ended_on_http_error(res: RedfishGetResult) -> bool:
+    """Return whether a GET result reports an HTTP error status, as a paged GET does when a later page fails.
+
+    Args:
+        res: GET result for a requested URI.
+
+    Returns:
+        True when the result carries an HTTP error status.
+    """
+    return res.status_code is not None and res.status_code >= 400
+
+
+def _failure_text(res: RedfishGetResult) -> str:
+    """Return the error text for a failed GET result.
+
+    Args:
+        res: Failed GET result.
+
+    Returns:
+        The error text, or the HTTP status when the result carries no error text.
+    """
+    if res.error:
+        return res.error
+    if res.status_code is None:
+        return "unknown"
+    if res.success:
+        return f"HTTP {res.status_code} on a later collection page"
+    return f"HTTP {res.status_code}"
+
+
 class RedfishEndpointCollector(
     RedfishDataCollector[RedfishEndpointDataModel, RedfishEndpointCollectorArgs]
 ):
@@ -320,6 +351,8 @@ class RedfishEndpointCollector(
         "Redfish GET tree: when discover_tree is true, walks from api_root using Redfish resource links. "
         "Oem and OriginOfCondition subtrees are not followed. Collection pages and individual log entries "
         "are capped by collection_args.",
+        "A requested URI that returns HTTP 500 is logged as a warning event. "
+        "collection_args.known_defects can keep that status from failing collection.",
     )
 
     def collect_data(
@@ -344,9 +377,21 @@ class RedfishEndpointCollector(
                 max_collection_pages=max_collection_pages,
                 max_log_entry_members=max_log_entry_members,
             )
+            tree_known_defects = list(args.known_defects) if args else []
+            tree_http_statuses: dict[str, int] = {}
             for res in results:
                 self._append_redfish_artifact(res)
-                if not res.success and res.error:
+                if res.success:
+                    continue
+                if res.status_code == 500:
+                    self._log_uri_get_failure(
+                        res.path,
+                        res,
+                        _failure_text(res),
+                        tree_known_defects,
+                        tree_http_statuses,
+                    )
+                elif res.error:
                     self._log_event(
                         category=EventCategory.RUNTIME,
                         description=f"Redfish GET failed during tree discovery for {res.path}: {res.error}",
@@ -357,9 +402,9 @@ class RedfishEndpointCollector(
                 self.result.message = "No Redfish endpoints discovered from tree"
                 self.result.status = ExecutionStatus.ERROR
                 return self.result, None
-            data = RedfishEndpointDataModel(responses=responses)
+            data = RedfishEndpointDataModel(responses=responses, http_statuses=tree_http_statuses)
             self.result.message = f"Collected {len(responses)} Redfish endpoint(s) from tree"
-            self.result.status = ExecutionStatus.OK
+            self._apply_known_http_statuses(tree_http_statuses)
             self._apply_clear_log_uris(args)
             return self.result, data
 
@@ -385,27 +430,24 @@ class RedfishEndpointCollector(
         max_workers = min(max_workers, len(paths))
         follow_next_link = getattr(args, "follow_next_link", False) is True
         max_pages = getattr(args, "max_pages", 200) if args else 200
+        known_defects = list(args.known_defects) if args else []
 
+        responses = {}
+        http_statuses: dict[str, int] = {}
+        hard_failure = False
         if max_workers <= 1:
-            # Sequential
-            responses = {}
             for path in paths:
                 if follow_next_link:
                     res = self._run_redfish_get_paged(path, max_pages=max_pages, log_artifact=True)
                 else:
                     res = self._run_redfish_get(path, log_artifact=True)
-                if res.success and res.data is not None:
+                if res.success and res.data is not None and not _ended_on_http_error(res):
                     responses[res.path] = res.data
-                else:
-                    self._log_event(
-                        category=EventCategory.RUNTIME,
-                        description=f"Redfish GET failed for {path}: {res.error or 'unknown'}",
-                        priority=EventPriority.WARNING,
-                        console_log=True,
-                    )
+                elif not self._log_uri_get_failure(
+                    path, res, _failure_text(res), known_defects, http_statuses
+                ):
+                    hard_failure = True
         else:
-            # Concurrent: one connection copy per worker, collect results in main thread
-            responses = {}
             results = []
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = {}
@@ -420,16 +462,14 @@ class RedfishEndpointCollector(
                     try:
                         res = future.result()
                         results.append(res)
-                        if res.success and res.data is not None:
+                        if res.success and res.data is not None and not _ended_on_http_error(res):
                             responses[res.path] = res.data
-                        else:
-                            self._log_event(
-                                category=EventCategory.RUNTIME,
-                                description=f"Redfish GET failed for {path}: {res.error or 'unknown'}",
-                                priority=EventPriority.WARNING,
-                                console_log=True,
-                            )
+                        elif not self._log_uri_get_failure(
+                            path, res, _failure_text(res), known_defects, http_statuses
+                        ):
+                            hard_failure = True
                     except Exception as e:
+                        hard_failure = True
                         self._log_event(
                             category=EventCategory.RUNTIME,
                             description=f"Redfish GET failed for {path}: {e!s}",
@@ -439,16 +479,77 @@ class RedfishEndpointCollector(
             for res in results:
                 self._append_redfish_artifact(res)
 
-        if not responses:
+        if not responses and (hard_failure or not http_statuses):
             self.result.message = "No Redfish endpoints could be read"
             self.result.status = ExecutionStatus.ERROR
             return self.result, None
 
-        data = RedfishEndpointDataModel(responses=responses)
-        self.result.message = f"Collected {len(responses)} Redfish endpoint(s)"
-        self.result.status = ExecutionStatus.OK
-        self._apply_clear_log_uris(args)
+        data = RedfishEndpointDataModel(responses=responses, http_statuses=http_statuses)
+        if responses:
+            self.result.message = f"Collected {len(responses)} Redfish endpoint(s)"
+        else:
+            self.result.message = "No Redfish endpoint bodies were read"
+        self._apply_known_http_statuses(http_statuses)
+        if responses:
+            self._apply_clear_log_uris(args)
         return self.result, data
+
+    def _apply_known_http_statuses(self, http_statuses: dict[str, int]) -> None:
+        """Set the result status, with a warning when known HTTP 500 defects were tolerated.
+
+        Args:
+            http_statuses: Tolerated statuses recorded during collection.
+        """
+        if http_statuses:
+            listed = ", ".join(http_statuses)
+            self.result.status = ExecutionStatus.WARNING
+            self.result.message += f"; known defect HTTP 500 for {listed}"
+        else:
+            self.result.status = ExecutionStatus.OK
+
+    def _log_uri_get_failure(
+        self,
+        path: str,
+        res: Optional[RedfishGetResult],
+        error: str,
+        known_defects: list[KnownDefect],
+        http_statuses: dict[str, int],
+    ) -> bool:
+        """Log a failed GET for a requested URI.
+
+        An HTTP 500 is stored on the task result and written to the console as a warning.
+        A configured known defect for that URI and status is tolerated.
+
+        Args:
+            path: URI from collection_args.uris.
+            res: GET result when the connection returned one.
+            error: Failure text used when the status is not HTTP 500.
+            known_defects: Configured known defects.
+            http_statuses: Tolerated statuses, updated when this failure is one of them.
+
+        Returns:
+            True when the failure is a known HTTP status for this URI.
+        """
+        status = res.status_code if res is not None else None
+        if status == 500:
+            tolerated = known_http_status(known_defects, path, status)
+            self._log_event(
+                category=EventCategory.RUNTIME,
+                description=f"Redfish GET returned HTTP 500 for {path}",
+                priority=EventPriority.WARNING,
+                data={"uri": path, "http_status": 500, "known_defect": tolerated},
+                console_log=True,
+            )
+            if tolerated:
+                http_statuses[path] = status
+            return tolerated
+        self._log_event(
+            category=EventCategory.RUNTIME,
+            description=f"Redfish GET failed for {path}: {error}",
+            priority=EventPriority.WARNING,
+            console_log=True,
+        )
+        return False
 
     def _apply_clear_log_uris(self, args: Optional[RedfishEndpointCollectorArgs]) -> None:
         """POST {} to each URI in args.clear_log_uris (LogService.ClearLog endpoints).

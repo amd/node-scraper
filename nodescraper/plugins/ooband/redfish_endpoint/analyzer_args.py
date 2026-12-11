@@ -30,6 +30,8 @@ from pydantic import Field
 
 from nodescraper.models import AnalyzerArgs
 
+from .known_defect import KnownDefect
+
 
 class ConstraintKey(str, Enum):
     """Keys used in Redfish constraint dicts (e.g. in analyzer checks config).
@@ -67,5 +69,14 @@ class RedfishEndpointAnalyzerArgs(AnalyzerArgs):
             "'regex' — value must be a string matching the pattern (Python re.search; anchor with ^ and $ for a full match). "
             "'exists' — true: property must be present and not null; false: property must be absent or null. "
             'Example: { "/redfish/v1/Systems/1": { "Status/Health": { "anyOf": ["OK", "Warning"] }, "PowerState": "On" }, "*": { "Status/Health": { "anyOf": ["OK"] } } }.'
+        ),
+    )
+    known_defects: list[KnownDefect] = Field(
+        default_factory=list,
+        description=(
+            "Readings that stay a warning instead of a failed check. "
+            "null: uri + path + value null. "
+            "missing: uri + path + missing true. "
+            "HTTP status: uri + http_status, used when that URI was not collected."
         ),
     )

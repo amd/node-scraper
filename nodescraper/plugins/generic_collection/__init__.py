@@ -23,8 +23,9 @@
 # SOFTWARE.
 #
 ###############################################################################
-"""Generic command collection plugins (in-band and OOB SSH)."""
+"""Generic command collection plugins (in-band and BMC/AMC SSH)."""
 
+from .amc_plugin import AmcOobGenericCollectionPlugin
 from .analyzer_args import CommandCheck, GenericAnalyzerArgs
 from .collector_args import CommandSpec, GenericCollectionCollectorArgs
 from .generic_analyzer import GenericAnalyzer
@@ -46,4 +47,5 @@ __all__ = [
     "GenericCollectionPlugin",
     "GenericCollectionPluginMixin",
     "OobGenericCollectionPlugin",
+    "AmcOobGenericCollectionPlugin",
 ]

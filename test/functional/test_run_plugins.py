@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from nodescraper.pluginexecutor import PLUGIN_ARGS_FILE
 from nodescraper.pluginregistry import PluginRegistry
 
 
@@ -165,6 +166,16 @@ def test_run_plugin_with_data_file_no_collection(run_cli_command, tmp_path):
     analyze_path = Path(analyze_log_path)
     csv_files = list(analyze_path.glob("*/nodescraper.csv"))
     assert len(csv_files) > 0, "CSV results file should exist"
+
+    plugin_args_files = list(analyze_path.glob(f"scraper_logs_*/{PLUGIN_ARGS_FILE}"))
+    assert len(plugin_args_files) == 1, f"{PLUGIN_ARGS_FILE} should be written to the run log dir"
+    with open(plugin_args_files[0], encoding="utf-8") as f:
+        plugin_args = json.load(f)
+    dmesg_records = [r for r in plugin_args if r["plugin"] == "DmesgPlugin"]
+    assert len(dmesg_records) == 1, f"Expected one DmesgPlugin record, got: {plugin_args}"
+    assert dmesg_records[0]["post_action"] is False
+    assert dmesg_records[0]["args"]["collection"] is False
+    assert dmesg_records[0]["args"]["data"] == str(dmesg_fixture)
 
     csv_file = csv_files[0]
     with open(csv_file, "r", encoding="utf-8") as f:

@@ -224,6 +224,44 @@ def test_no_checks_reports_collection_summary(analyzer):
     assert "0/1 commands collected" in result.message
 
 
+SKIP_REASON = "system_interaction_level is PASSIVE (requires INTERACTIVE)"
+
+
+def _skipped_data() -> GenericCollectionDataModel:
+    return _data(
+        CommandCollectionResult(
+            name="write_probe",
+            command="touch /tmp/probe",
+            success=False,
+            skipped=True,
+            skip_reason=SKIP_REASON,
+        )
+    )
+
+
+def test_skipped_command_fails_its_check_with_the_skip_reason(analyzer):
+    args = GenericAnalyzerArgs(checks=[CommandCheck(name="write_probe", expected_exit_code=0)])
+
+    result = analyzer.analyze_data(_skipped_data(), args)
+
+    assert result.status == ExecutionStatus.ERROR
+    assert "0/1 checks passed" in result.message
+    failed_check_events = [
+        event for event in result.events if event.description == "Check failed: write_probe"
+    ]
+    assert len(failed_check_events) == 1
+    assert failed_check_events[0].data["failures"] == [f"command skipped: {SKIP_REASON}"]
+
+
+def test_allow_failure_does_not_hide_a_skipped_command(analyzer):
+    args = GenericAnalyzerArgs(checks=[CommandCheck(name="write_probe", allow_failure=True)])
+
+    result = analyzer.analyze_data(_skipped_data(), args)
+
+    assert result.status == ExecutionStatus.ERROR
+    assert "0/1 checks passed" in result.message
+
+
 def test_analyzer_args_require_unique_check_names():
     with pytest.raises(ValidationError, match="Duplicate check name"):
         GenericAnalyzerArgs(

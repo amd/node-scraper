@@ -28,6 +28,8 @@ from __future__ import annotations
 from logging import Logger
 from typing import Any, ClassVar, Optional, Union
 
+from pydantic import BaseModel
+
 from nodescraper.enums import (
     EventCategory,
     EventPriority,
@@ -37,11 +39,46 @@ from nodescraper.enums import (
 from nodescraper.interfaces.connectionmanager import ConnectionManager
 from nodescraper.interfaces.taskresulthook import TaskResultHook
 from nodescraper.models import SystemInfo, TaskResult
+from nodescraper.models import systeminfo as systeminfo_mod
 
 from .inband import InBandConnection
 from .inbandlocal import LocalShell
 from .inbandremote import RemoteShell, SSHConnectionError
 from .sshparams import SSHConnectionParams
+
+
+def resolve_in_band_location(
+    system_info: SystemInfo,
+    connection_args: Optional[Union[SSHConnectionParams, dict[str, Any], BaseModel]],
+) -> SystemLocation:
+    """Decide whether in-band collection runs in a local shell or over SSH.
+
+    While ``SYSTEM_LOCATION_ENABLED`` is True, an explicit (deprecated)
+    ``system_info.location`` wins. Otherwise the connection config decides: REMOTE when
+    in-band connection args are present, LOCAL when they are not. The switch is read
+    from the systeminfo module at call time so it can be changed at runtime.
+
+    Connection args count as present when they are a model instance or a non-empty
+    dict. None and an empty dict (e.g. ``"InBandConnectionManager": {}``) count as
+    absent, since they carry nothing to open an SSH connection with. The manager itself
+    rejects an empty dict at construction, so the empty case only matters for callers
+    that pass raw config (the execution-target formatters).
+
+    Args:
+        system_info (SystemInfo): System info for the targeted system.
+        connection_args (Optional[Union[SSHConnectionParams, dict[str, Any], BaseModel]]):
+            In-band connection args, either the validated model or the raw config dict.
+
+    Returns:
+        SystemLocation: SystemLocation.REMOTE or SystemLocation.LOCAL.
+    """
+    if systeminfo_mod.SYSTEM_LOCATION_ENABLED and system_info.location is not None:
+        return system_info.location
+    if connection_args is None:
+        return SystemLocation.LOCAL
+    if isinstance(connection_args, dict) and not connection_args:
+        return SystemLocation.LOCAL
+    return SystemLocation.REMOTE
 
 
 class InBandConnectionManager(ConnectionManager[InBandConnection, SSHConnectionParams]):
@@ -86,7 +123,7 @@ class InBandConnectionManager(ConnectionManager[InBandConnection, SSHConnectionP
         Returns:
             TaskResult: The result of the connection attempt
         """
-        if self.system_info.location == SystemLocation.LOCAL:
+        if resolve_in_band_location(self.system_info, self.connection_args) == SystemLocation.LOCAL:
             self.logger.info("Using local shell")
             self.connection = LocalShell()
             return self.result

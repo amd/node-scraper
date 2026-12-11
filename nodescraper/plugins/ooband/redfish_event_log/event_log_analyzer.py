@@ -89,6 +89,11 @@ class RedfishEventLogAnalyzer(DataAnalyzer[RedfishEventLogDataModel, RedfishEven
             label = newest.message_id or "LogEntry"
             repeat = f" (x{len(group)})" if len(group) > 1 else ""
             detail = f": {newest.message}" if newest.message else ""
+            timestamps = [
+                created.isoformat()
+                for e in group
+                if (created := parse_created(e.created)) is not None
+            ]
             self._log_event(
                 category=EventCategory.PLATFORM,
                 description=f"{newest.severity} {label}{repeat}{detail}",
@@ -101,6 +106,7 @@ class RedfishEventLogAnalyzer(DataAnalyzer[RedfishEventLogDataModel, RedfishEven
                     "oldest_created": group[-1].created,
                     "message_args": newest.message_args,
                     "ids": [e.id for e in group[:MAX_IDS_PER_EVENT]],
+                    "timestamps": timestamps,
                 },
                 priority=SEVERITY_PRIORITY[severity],
                 console_log=True,
